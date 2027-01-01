@@ -188,7 +188,8 @@ next: since=1798785672.418203
   (`wait_s`) waits for the first event.
 - **Kept** on this computer while the phone runs (the last 1,000 or more lines): an app that crashed or is suspended is in it too.
 - **Limits:** a toast is a small view put over the app's page or window that goes again within 15 s, as UIKit and React
-  Native toast libraries make them; one drawn inside a SwiftUI view is not seen. SwiftUI's pages show up when they are
+  Native toast libraries make them; one drawn inside a SwiftUI view is not seen. On a [retail device](RETAIL.md) `launch`
+  and `exit` are missing: they come from the simulator's launchd log. SwiftUI's pages show up when they are
   pushed, presented or a tab.
 
 ### Flows
