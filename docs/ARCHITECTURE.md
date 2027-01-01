@@ -442,8 +442,10 @@ services), reading the records Darling's `libsystem_kernel` keeps in the contain
 state; those of processes that ended are removed every 60 s). An app is killed only on a positive background signal (RunningBoard suspended it, `PRIO_DARWIN_BG`, its
 role, RunningBoard's state as the openurl job reports it) and never while it is visible or was in front at the last
 touch. While more than half of the host's memory is available and the phone uses less than half of its cap
-(`X86SIM_MEM_MAX`; all phones of theirs, `X86SIM_TOTAL_MEM_MAX`), background apps and idle daemons stay
-`X86SIM_JETSAM_IDLE_HOT` (10 min) instead of 30-90 s, so going back to an app resumes it. Once under 40 % of the host's
+(`X86SIM_MEM_MAX`; all phones of theirs, `X86SIM_TOTAL_MEM_MAX`), background apps stay
+`X86SIM_JETSAM_IDLE_HOT` (10 min) instead of 30-90 s, so going back to an app resumes it, and idle daemons
+`X86SIM_JETSAM_LAST` (90 s) instead of 30; the six that opening Settings or Maps starts again at once stay as long as
+apps. Once under 40 % of the host's
 memory is available, or over 60 % of a cap used, the short grace times apply at the next sweep, until both are back at
 half: with one line for both ways, a host that sits at about half free had every phone end its idle daemons at each
 small change. An app going to the background also raises the simulator's memory warning.

@@ -7,7 +7,8 @@
 //!   runner lives, an app under LLDB, or an audio-mode app that streams. Going to the background touches the
 //!   memory-warning file (not on --status, nor for a UI service never seen in front);
 //! - UI services (Spotlight, DockFolderViewService) showing nothing, after UISVC s;
-//! - while the host has memory to spare (`World::roomy`), background apps and clean daemons only after IDLE_HOT s;
+//! - while the host has memory to spare (`World::roomy`), background apps only after IDLE_HOT s and clean daemons after
+//!   LAST s, but OPENS as HOT ones (all kept as long as apps, a simulator's boot left 220 MB of them for ten minutes);
 //! - idle-exit daemons (tracked, clean, CPU-idle) after IDLE s, HOT ones after IDLE_HOT s while an app is in front or
 //!   the phone was touched lately; DEMAND daemons and .xpc services likewise; DIRTY_OK ones even dirty after DIRTY_IDLE s.
 //!
@@ -54,6 +55,9 @@ const VIEW: &str = "/Volumes/SystemRoot";
 /// daemons every app launch / the home screen talks to
 const HOT: &str = "containermanagerd,containermanagerd_system,trustd,securityd,iconservicesagent,fontservicesd,pkd,\
 appprotectiond,tccd,systemstatusd,usernotificationsd,sleepd,diagnosticd,mobilegestalt,UserEventAgent,nsurlsessiond,cloudd";
+/// HOT too while the host has memory to spare: what opening Settings (the first four) or Maps starts again at once (1.3 s of
+/// CPU; 69 MB together). The 18 others a simulator's boot leaves idle, no app asked for
+const OPENS: &[&str] = &["contactsd", "linkd", "profiled", "searchd", "geod", "calaccessd"];
 /// a retail device's daemons Settings starts at every open (measured: a Settings open after their reclaim started all
 /// of them again, ~6 cores while it scrolled): HOT there too
 const RETAIL_HOT: &str = "followupd,softwareupdateservicesd,mobileactivationd,FamilyIntents,fileproviderd,filecoordinationd,\
@@ -1156,10 +1160,10 @@ impl Jetsam {
             }
             // clean since its last dirty flip and since it was seen idle
             let since = jm.0.max(*st.clean.get_or_insert(now)).max(self.awake);
-            let base = match (dirty & 4 != 0, fg_app || tests_active || roomy || (self.cfg.hot.contains(name) && warm)) {
+            let base = match (dirty & 4 != 0, fg_app || tests_active || (warm && (self.cfg.hot.contains(name) || roomy && OPENS.contains(&name)))) {
                 (true, _) => self.cfg.k("DIRTY_IDLE").max(if fg_app { self.cfg.k("IDLE_HOT") } else { 0.0 }),
                 (false, true) => self.cfg.k("IDLE_HOT"),
-                (false, false) => self.cfg.k("IDLE"),
+                (false, false) => self.cfg.k("IDLE").max(if roomy { self.cfg.k("LAST") } else { 0.0 }),
             };
             let g = self.grace(&r.exe, base);
             if now - since > g {
@@ -1554,21 +1558,27 @@ mod tests {
     }
 
     #[test]
-    fn idle_daemons_stay_while_the_host_has_memory_to_spare() {
+    fn idle_daemons_stay_longer_while_the_host_has_memory_to_spare() {
         let cfg = Config { knobs: KNOBS.into_iter().collect(), daemons: true, ..Default::default() };
-        let mut j = Jetsam::new(cfg.clone(), 0.0);
-        let mut sweep = |now: f64, roomy: bool| {
+        let sweep = |j: &mut Jetsam, now: f64, roomy: bool| {
             let s = Sweep {
                 now, procs: vec![(1, 101, "/usr/libexec/assetsd".into(), 1.0, 0.0)], jetsam: Some(vec![(1, 5.0, vec![0, 3])]),
                 susp: Some(vec![]), front: None, fresh: None, start_of: HashMap::new(), roomy, status: false, verbose: false,
             };
             j.sweep(&mut Simulated { cfg: cfg.clone(), s, killed: vec![] }, false, false)
         };
-        assert!(sweep(1000.0, true).is_empty());
-        assert!(sweep(1010.0, true).is_empty());
-        assert!(sweep(1050.0, true).is_empty());
-        // memory got short: due at once by IDLE's grace
-        assert_eq!(sweep(1052.0, false), [101]);
+        // memory got short: due at once by IDLE's grace (30 s)
+        let mut j = Jetsam::new(cfg.clone(), 0.0);
+        for t in [1000.0, 1010.0, 1050.0] {
+            assert!(sweep(&mut j, t, true).is_empty());
+        }
+        assert_eq!(sweep(&mut j, 1052.0, false), [101]);
+        // with memory to spare by LAST's (90 s)
+        let mut j = Jetsam::new(cfg.clone(), 0.0);
+        for t in [1000.0, 1010.0, 1099.0] {
+            assert!(sweep(&mut j, t, true).is_empty());
+        }
+        assert_eq!(sweep(&mut j, 1101.0, true), [101]);
     }
 
     #[test]
