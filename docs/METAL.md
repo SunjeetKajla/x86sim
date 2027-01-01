@@ -581,7 +581,7 @@ it since 2026-11-23 (`linux/mtlvk/Cargo.toml` takes the crate from `external/met
   lowerings, default 128). The registryID is Vulkan's vendor << 32 | device id.
 - **Pipelines made when their state is**: the runtime answers a render or compute pipeline state's creation before
   the driver compiles it, and leaves the compile (`finish_pipeline`) to its consumer, on a thread of the consumer's.
-  mtlvk queues every new state to two finisher threads, as Metal compiles a state when it is made; a state no
+  mtlvk queues every new state to its finisher threads (four, at most half the CPUs), as Metal compiles a state when it is made; a state no
   finisher has reached yet is made by its first draw or dispatch, on the thread that encodes the command buffer (a
   first-use wait, `first_use_unfinished_waits` in the metrics `SIGUSR1` prints).
 - **Indices**: textures and samplers sit at set-1 indices the consumer chooses. mtlvk grants both whole ranges and
