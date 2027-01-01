@@ -63,7 +63,7 @@ json::` (in tools/launcher) writes them.
 | [pool-take](#pool-take) | 1 | `x86sim pool take --json`, MCP phone_take: a leased device |
 | [pool-up](#pool-up) | 1 | `x86sim pool up N --json`: the pool's devices at their home screen |
 | [pool-prune](#pool-prune) | 1 | `x86sim pool prune --json`: the members dropped |
-| [pool-ksm](#pool-ksm) | 1 | `x86sim pool ksm --json`: the kernel's same-page merging, which simulator devices opt in to at boot |
+| [pool-ksm](#pool-ksm) | 1 | `x86sim pool ksm --json`: the kernel's same-page merging, which devices opt in to at boot |
 | [dev-status](#dev-status) | 1 | `x86sim dev status --json`, MCP dev_status: the app toolchain's state |
 | [dev-projects](#dev-projects) | 1 | `x86sim dev projects --json`: the recent app projects |
 | [account](#account) | 1 | `x86sim account status --json`: the Apple Account sign-in |
@@ -1832,7 +1832,7 @@ A device someone holds, as `x86sim limits` shows it
 
 `Ksm`
 
-`x86sim pool ksm --json`: the kernel's same-page merging, which simulator devices opt in to at boot
+`x86sim pool ksm --json`: the kernel's same-page merging, which devices opt in to at boot
 
 | field | type | present | meaning |
 |---|---|---|---|
@@ -2000,7 +2000,7 @@ One that waits, as `x86sim limits` shows it
 <!-- fields pool-ksm -->
 `pool-ksm`
 
-`x86sim pool ksm --json`: the kernel's same-page merging, which simulator devices opt in to at boot
+`x86sim pool ksm --json`: the kernel's same-page merging, which devices opt in to at boot
 
 | field | type | present | meaning |
 |---|---|---|---|

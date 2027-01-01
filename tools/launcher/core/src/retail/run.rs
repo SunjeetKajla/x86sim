@@ -430,6 +430,7 @@ pub fn run(dir: &Path) -> Result<i32> {
             libc::signal(s, on_signal as *const () as libc::sighandler_t);
         }
     }
+    crate::boot::opt_in_ksm();
     std::fs::create_dir_all(&inst.state_dir)?;
     let me = crate::boot::proc::ProcId::of(std::process::id()).context("this process in /proc")?;
     std::fs::write(&p.pidfile, me.to_string())?;

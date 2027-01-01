@@ -189,7 +189,7 @@ fn run(a: &mut Vec<String>) -> anyhow::Result<()> {
                         println!("{}", serde_json::to_string_pretty(&k)?);
                     } else {
                         println!(
-                            "KSM: {}{}; simulator devices booted while it is on opt in (PR_SET_MEMORY_MERGE){}",
+                            "KSM: {}{}; devices booted while it is on opt in (PR_SET_MEMORY_MERGE){}",
                             if !k.available { "not in this kernel" } else if k.running { "on" } else { "off" },
                             if k.running { format!(", {} pages per scan every {} ms ({}), {:.0} MB shared now", k.pages_to_scan, k.sleep_millisecs, if k.pages_to_scan <= k.idle_pages { "idle rate" } else { "boot rate; `x86sim pool ksm idle` once the devices are up" }, k.saved_mb) } else { String::new() },
                             if k.available && !k.running { format!("\nturn it on (root):\n  {}", k.enable.join("\n  ")) } else { String::new() }

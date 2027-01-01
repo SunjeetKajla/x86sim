@@ -10,8 +10,7 @@ with its own caps.
 > **Retail devices & macOS** ([RETAIL.md](RETAIL.md)): each retail device also runs in its own systemd scope
 > (`x86sim-retail-<pid>.scope` under `x86sim.slice`), so per-device caps (`X86SIM_MEM_MAX`, `x86sim limits device`)
 > and `X86SIM_TOTAL_MEM_MAX` bound both `ikernel` and its `gpu-host`. A retail boot checks available memory (~5 GB
-> needed, `X86SIM_LIMITS=0` bypasses it) but does not yet participate in the host limits queue (`X86SIM_MAX_DEVICES`),
-> and retail devices do not opt in to KSM.
+> needed, `X86SIM_LIMITS=0` bypasses it) but does not yet participate in the host limits queue (`X86SIM_MAX_DEVICES`).
 
 ## Host-wide limits
 
@@ -153,7 +152,7 @@ devices cannot swap whatever this setting says, until that is lifted
 (`sudo systemctl set-property user.slice MemorySwapMax=infinity`).
 
 **KSM.** Devices share identical memory pages through KSM (`x86sim pool ksm on`, see
-[USAGE.md](USAGE.md#device-pool)). Every simulator device booted while KSM is on takes part, in a pool or not; one
+[USAGE.md](USAGE.md#device-pool)). Every device booted while KSM is on takes part, in a pool or not; one
 booted before that joins at its next boot. Merging needs Linux 6.10 or newer. An iPhone 18 Pro (iOS 27.2) had 203-291
 MB of its memory merged 15-20 min after its boot, beside 12-19 other devices: 190-221 MB less for the host
 (2026-12-26, two boots). ksmd scans 1000 pages every 20 ms while devices boot. Once they are up, little of their
