@@ -66,8 +66,8 @@ Semantics first, ARIA only to fill gaps.
 
 - **Tone separates, not boxes:** the sidebar, a group of rows (`.card`) and the device's stage each have a tone of
   their own on the page. No borders or shadows around groups; hairlines only between the rows inside one.
-- **Scale says what matters:** what is running is large (a device's tall row with its outline and numbers in columns
-  that line up, the panel's three numbers), what is off is small and sits on the page itself. Colour is for what needs
+- **Scale says what matters:** what is running is large (a device's tile with its live screen, the panel's three
+  numbers), what is off is small and sits on the page itself. Colour is for what needs
   a look: a state that is as it should be is plain text (`Badge { tone: "quiet" }`), never a green badge per row.
 - **Each fact once per view:** no count or amount that another element on the same page says already.
 - **Sections are two columns from `lg` up** (`Section`, Setup's steps: `SECTION`, `SECTION_HEAD`): titles and their
@@ -111,7 +111,8 @@ Semantics first, ARIA only to fill gaps.
 - **Building blocks** (`src/ui.rs`): Toolbar + `use_tool_item` (one Tab stop, arrow keys), Page, PageHeader / PageTitle (the h1, focused after a page move), Section
   (`list: true` → `ul`) and Row (`item: true` → `li`), FormRow (`for_id` → a real `label`), Facts + KV (`dl`),
   Modal (named, `alert` for destructive, `onsubmit` makes it a form, focus returns), MenuButton + MenuItem + MenuSep
-  (role menu, arrow keys), Shape (a device's outline, filled while it is on), Tip (its text becomes the control's `aria-describedby`; Esc hides it), Badge,
+  (role menu, arrow keys), Shape (the outline of a device that is off), Preview (a running device's live
+  screen, pages/devices.rs), Tip (its text becomes the control's `aria-describedby`; Esc hides it), Badge,
   DeviceState, Busy (status), Bar (`label`, value), Seg (DioxusLabs radio group), Pick (`id`, `autofocus`), Switch
   (`id`), Range (`valuetext`), Fold (heading + disclosure), Empty (`action`), ErrorLine (`id`, alert), Skeleton,
   SrOnly (`live`), `use_id(prefix)` for ids, `.muted` for secondary text.

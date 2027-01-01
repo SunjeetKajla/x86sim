@@ -18,10 +18,10 @@ there: Ctrl+W, Ctrl+T, F5, F11 and the like reach the device. Without one the pa
 The same page works from any browser (`http://127.0.0.1:7380`), over SSH port forwarding, and through a share link.
 The sidebar lists the running devices under Devices, so a screen is one click away from any page. Its pages:
 
-- **Devices**: search, device type and sort over every device, then one row per device in groups: each pool, Running
-  (called Standalone beside pools) and Offline (off, in no pool). A row has the device's outline (filled while it is on),
-  model and OS, and while it runs its memory, CPU and uptime; a click anywhere on it opens the device. It has Start or
-  Stop, and a ⋯ menu to restart, pause or resume, park or keep, open it in a window of
+- **Devices**: search, device type and sort over every device, then the devices in groups: each pool, Running
+  (called Standalone beside pools) and Offline (off, in no pool). A running device shows its live screen (renewed every
+  2 s while you can see it), model and OS, memory, CPU and uptime; one that is off is a line. A click anywhere on a
+  device opens it. It has Start or Stop, and a ⋯ menu to restart, pause or resume, park or keep, open it in a window of
   its own, rename, clone, erase or remove it. Drop an .app, .ipa or .xcarchive on a running device's row to install
   it. **Running** keeps to the devices that are on; **Table** shows every device as one table instead of the groups
   (state, model, memory, CPU, OS and uptime as the width allows; a pool's member keeps to Open there, its pool's

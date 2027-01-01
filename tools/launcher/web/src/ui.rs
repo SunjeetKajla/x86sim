@@ -403,14 +403,13 @@ pub fn Dot(#[props(into)] state: String, #[props(default)] class: String) -> Ele
     rsx! { span { class: "inline-block size-2 shrink-0 rounded-full {c} {class}", "aria-hidden": "true" } }
 }
 
-/// A device's outline in its own proportions (the device list's screen), its corners a little rounder than to scale so
-/// they still show at this size; filled while it is on.
-/// The eye's only: its name, model and state are text beside it. `small`: a row of a device that is off, a header.
+/// The outline of a device that is off, in its own proportions (the device list's screen), its corners a little rounder
+/// than to scale so they still show at this size. The eye's only: its name, model and state are text beside it.
 #[component]
-pub fn Shape(p: crate::api::Phone, #[props(default)] small: bool) -> Element {
+pub fn Shape(p: crate::api::Phone) -> Element {
     let kind = p.kind();
-    // the long side in px: an iPad is taller than an iPhone, a watch the smallest
-    let long = match kind { "ipad" => 46.0, "watch" => 28.0, "tv" => 46.0, "vision" => 44.0, _ => 44.0 } * if small { 0.6 } else { 1.0 };
+    // the long side in px: a watch the smallest
+    let long = if kind == "watch" { 17.0 } else { 27.0 };
     let (sw, sh) = match (kind, p.screen.as_slice()) {
         ("vision", _) => (44.0, 24.0),
         (_, [w, h, ..]) if *w > 0.0 && *h > 0.0 => (*w, *h),
@@ -421,18 +420,12 @@ pub fn Shape(p: crate::api::Phone, #[props(default)] small: bool) -> Element {
     };
     let k = long / sw.max(sh);
     let (w, h) = (sw * k, sh * k);
-    let r = match kind { "vision" => h * 0.48, "tv" => 2.0, "watch" => w * 0.3, "ipad" => 4.0, _ => (p.corner.unwrap_or(0.12) * w * 1.7).max(if small { 2.5 } else { 4.0 }) };
-    let on = p.live();
-    let fill = if p.state == "starting" { "bg-zinc-300 motion-safe:animate-pulse dark:bg-zinc-600" } else if on { "bg-zinc-900 dark:bg-zinc-100" } else { "" };
-    let line = if on { "border-zinc-900 dark:border-zinc-100" } else { "border-zinc-400 dark:border-zinc-500" };
-    let cell = if small { "w-7" } else { "w-12" };
+    let r = match kind { "vision" => h * 0.48, "tv" => 2.0, "watch" => w * 0.3, "ipad" => 4.0, _ => (p.corner.unwrap_or(0.12) * w * 1.7).max(2.5) };
     rsx! {
-        span { class: "flex shrink-0 items-center justify-center {cell}", "aria-hidden": "true", "data-shape": "{kind}",
-            span { class: "relative block border-[1.5px] {line} {fill}", width: "{w:.1}px", height: "{h:.1}px", border_radius: "{r:.1}px",
+        span { class: "flex w-7 shrink-0 items-center justify-center", "aria-hidden": "true", "data-shape": "{kind}",
+            span { class: "relative block border-[1.5px] border-zinc-400 dark:border-zinc-500", width: "{w:.1}px", height: "{h:.1}px", border_radius: "{r:.1}px",
                 // the crown says watch where the size alone would not
-                if kind == "watch" { span { class: "absolute top-1/4 -right-[3.5px] h-1/4 w-0.5 rounded-full border-e-2 {line}" } }
-                // an iPhone that is on: its camera's place at the top of the screen
-                if kind == "iphone" && on && !small { span { class: "absolute top-[3px] left-1/2 h-[2.5px] w-[7px] -translate-x-1/2 rounded-full bg-zinc-100 dark:bg-zinc-900" } }
+                if kind == "watch" { span { class: "absolute top-1/4 -right-[3.5px] h-1/4 w-0.5 rounded-full border-e-2 border-zinc-400 dark:border-zinc-500" } }
             }
         }
     }

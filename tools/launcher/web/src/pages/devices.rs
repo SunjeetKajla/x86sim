@@ -1,7 +1,8 @@
 //! Devices: search, running-only filter, device type (with counts), sort and list / table view over every device.
+//! What is on shows its live screen (Preview); what is off is a line.
 //! List view groups devices by pool (pools.rs), Standalone (running, in no pool) and Offline (off, in no pool);
 //! table view shows every matching device in a compact table with state, model, OS, memory, CPU, uptime and actions.
-//! An .app / .ipa / .xcarchive dropped on a running device's row installs it. A link viewer (no pools) sees Running
+//! An .app / .ipa / .xcarchive dropped on a running device installs it. A link viewer (no pools) sees Running
 //! and Offline in list view. Controls name their device ("Start f-iphone"), so assistive technology and agents can
 //! tell them apart.
 use crate::api::{self, Phone};
@@ -220,12 +221,12 @@ pub fn Devices() -> Element {
                     }
                     if !on.is_empty() {
                         // (without a pool there is nothing to stand apart from)
-                        Group { title: if pool_list.is_empty() { "Running" } else { "Standalone" }, count: on.len(),
-                            for p in on { DeviceRow { key: "{p.id}", p: p.clone() } }
+                        Group { title: if pool_list.is_empty() { "Running" } else { "Standalone" }, count: on.len(), look: "tiles",
+                            for p in on { DeviceTile { key: "{p.id}", p: p.clone() } }
                         }
                     }
                     if !off.is_empty() {
-                        Group { title: "Offline", count: off.len(), quiet: true,
+                        Group { title: "Offline", count: off.len(), look: "quiet",
                             for p in off { DeviceRow { key: "{p.id}", p: p.clone() } }
                         }
                     }
@@ -330,56 +331,150 @@ fn DeviceTableRow(p: Phone, member: Option<(String, serde_json::Value)>) -> Elem
     }
 }
 
-/// A device in no pool. On: a tall row with its outline, its name over model and version, then memory, CPU and uptime in
-/// columns that line up from row to row. Off: one quiet line, no numbers. The whole row opens it (its name's link,
-/// stretched over the row; the buttons lie above it). An app file dropped on it installs it (owner).
+/// How often a live screen is asked for again (ms)
+const PREVIEW_MS: u32 = 2000;
+
+/// A device's live screen as a small picture (the server's thumb.jpg), in its own shape: as tall as what it is in, a
+/// wide one (TV, Vision Pro, a device turned on its side) as wide. Renewed while it runs and can be seen: not in a hidden
+/// tab, not scrolled away, once while it is paused, one request at a time. The eye's only: the device's name and state are text beside it.
 #[component]
-fn DeviceRow(p: Phone) -> Element {
+pub fn Preview(p: Phone, #[props(default)] small: bool) -> Element {
+    // the picture's number (a new address each time; the browser keeps the last one until the next is there)
+    let mut n = use_signal(|| 0u64);
+    let mut waiting = use_signal(|| false);
+    // width / height of the last picture: it comes upright, so a turned device's is the other way round
+    let mut ratio = use_signal(|| None::<f64>);
+    let mut me = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let running = use_memo(use_reactive!(|p| p.state == "running"));
+    let paused = use_memo(use_reactive!(|p| p.paused));
+    use_future(move || async move {
+        // a picture that never came (the device stopped meanwhile) holds the next one back this many turns
+        let mut held = 0;
+        loop {
+            gloo_timers::future::TimeoutFuture::new(if n.peek().eq(&0) { 50 } else { PREVIEW_MS }).await;
+            let w = api::window();
+            if !running() || (paused() && ratio.peek().is_some()) || w.document().is_some_and(|d| d.hidden()) {
+                continue;
+            }
+            if *waiting.peek() && held < 5 {
+                held += 1;
+                continue;
+            }
+            let Some(m) = me.peek().clone() else { continue };
+            let Ok(r) = m.get_client_rect().await else { continue };
+            let vh = w.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+            if r.origin.y > vh || r.origin.y + r.size.height < 0.0 {
+                continue;
+            }
+            held = 0;
+            waiting.set(true);
+            n += 1;
+        }
+    });
+    let (sw, sh) = match p.screen.as_slice() { [w, h, ..] if *w > 0.0 && *h > 0.0 => (*w, *h), _ => (9.0, 19.5) };
+    let ar = ratio().unwrap_or(sw / sh);
+    let wide = ar > 1.1;
+    // the corner is a part of the short side: as percentages of the width and of the height
+    let c = match p.kind() { "tv" | "vision" => 0.02, _ => p.corner.unwrap_or(0.1) };
+    let (rx, ry) = (c * (1.0 / ar).min(1.0) * 100.0, c * ar.min(1.0) * 100.0);
+    // twice the size it is shown at, for a sharp one on a dense screen
+    let px = match (small, wide, p.kind()) { (true, ..) => 120, (_, true, _) => 480, (_, _, "iphone") => 260, _ => 400 };
+    let src = (n() > 0 && running()).then(|| api::with_token(&format!("{}?w={px}&n={n}", api::phone_path(&p.id, "thumb.jpg"))));
+    let size = match (wide, p.kind()) { (true, _) => "w-full", (_, "watch") if !small => "h-3/5", _ => "h-full" };
+    let rim = if small { "ring-1 ring-zinc-900 dark:ring-zinc-600" } else { "shadow-[0_0_0_4px_var(--color-zinc-900)] dark:shadow-[0_0_0_4px_black,0_0_0_5px_var(--color-zinc-700)]" };
+    rsx! {
+        span { class: "relative block max-h-full max-w-full overflow-hidden bg-black {size} {rim}", "aria-hidden": "true", "data-preview": "{p.id}",
+            aspect_ratio: "{ar:.4}", border_radius: "{rx:.2}% / {ry:.2}%",
+            onmounted: move |e| me.set(Some(e.data())),
+            if let Some(src) = src {
+                img { src, alt: "", draggable: "false", class: "absolute inset-0 size-full object-cover",
+                    onload: move |_| {
+                        use dioxus::web::WebEventExt;
+                        waiting.set(false);
+                        // (the element's own size: Dioxus' load event doesn't carry it)
+                        let img = me.peek().as_ref().and_then(|m| m.as_web_event().query_selector("img").ok().flatten()).and_then(|i| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlImageElement>(i).ok());
+                        if let Some(im) = img.filter(|i| i.natural_height() > 0) {
+                            let r = im.natural_width() as f64 / im.natural_height() as f64;
+                            if ratio.peek().is_none_or(|o| (o - r).abs() > 0.01) { ratio.set(Some(r)) }
+                        }
+                    },
+                    onerror: move |_| waiting.set(false),
+                }
+            }
+        }
+    }
+}
+
+/// A device that is on, in no pool: its live screen, its name over model and version, its numbers, its actions. All of
+/// it opens the device (its name's link, stretched over the tile; the buttons lie above it). An app file dropped on it
+/// installs it (owner).
+#[component]
+fn DeviceTile(p: Phone) -> Element {
     let target = use_drop_install();
-    let on = p.state != "off";
     let running = p.state == "running";
-    let mem = p.memory_mb.unwrap_or(0.0);
     let ring = target.ring();
     let pd = p.clone();
-    let facts = [
-        ("Memory", if mem > 0.0 { fmt::mem(mem) } else { "–".into() }, p.gpu.as_ref().map(|g| format!("GPU {}", g.name)).unwrap_or_default()),
-        ("CPU", if running { format!("{}%", p.cpu_pct.unwrap_or(0.0).round()) } else { "–".into() }, String::new()),
-        ("Up for", if running { fmt::up(p.uptime_ms.map(|ms| ms as f64 / 1000.0)) } else { "–".into() }, String::new()),
-    ];
     let state = fmt::state_label(&p.shown_state());
-    let size = if on { "min-h-20 gap-4 px-4 py-3" } else { "min-h-12 gap-3 rounded-lg px-4 py-1.5" };
+    let mut facts = vec![];
+    if let Some(m) = p.memory_mb.filter(|m| *m > 0.0) { facts.push(fmt::mem(m)) }
+    if running {
+        facts.push(format!("{}% CPU", p.cpu_pct.unwrap_or(0.0).round()));
+        facts.push(format!("up {}", fmt::up(p.uptime_ms.map(|ms| ms as f64 / 1000.0))));
+    }
+    let gpu_tip = p.gpu.as_ref().map(|g| format!("GPU {}", g.name)).unwrap_or_default();
     rsx! {
-        li { class: "relative flex items-center text-sm hover:bg-zinc-200/50 first:rounded-t-xl last:rounded-b-xl dark:hover:bg-zinc-800/60 {size} {ring}", "data-device": "{p.id}",
+        li { class: "group relative flex min-w-0 flex-col gap-2.5 rounded-xl text-sm {ring}", "data-device": "{p.id}",
             ondragover: move |e| target.over(e),
             ondragleave: move |_| target.leave(),
             ondrop: move |e| target.on(pd.clone(), e),
-            Shape { p: p.clone(), small: !on }
-            div { class: if on { "min-w-0 flex-1" } else { "flex min-w-0 flex-1 flex-wrap items-center gap-x-3 sm:flex-nowrap" },
-                div { class: if on { "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1" } else { "flex max-w-full min-w-0 shrink-0 items-center gap-2" },
-                    Tip { text: format!("{} · {} · {}", p.name, p.model, p.os), class: "min-w-0 truncate",
-                        Link { to: Route::phone(&p.id), class: if on { "text-base font-semibold after:absolute after:inset-0" } else { "font-medium after:absolute after:inset-0" }, "{p.name}" }
+            div { class: "card flex h-56 items-center justify-center p-5 group-hover:bg-zinc-200/70 motion-safe:transition-[background-color] sm:h-72 dark:group-hover:bg-zinc-800", Preview { p: p.clone() } }
+            div { class: "flex flex-wrap items-start gap-x-2 gap-y-2",
+                div { class: "min-w-0 flex-[1_1_8rem]",
+                    div { class: "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1",
+                        Tip { text: format!("{} · {} · {}", p.name, p.model, p.os), class: "max-w-full min-w-0 truncate",
+                            Link { to: Route::phone(&p.id), class: "font-semibold after:absolute after:inset-0", "{p.name}" }
+                        }
+                        // its state in words where it is not what the group says
+                        if state != "Running" { DeviceState { state: p.shown_state() } } else { SrOnly { text: ", {state}" } }
+                        span { class: "relative z-10 inline-flex flex-wrap items-center gap-1.5 empty:hidden", Badges { p: p.clone() } }
                     }
-                    // its state in words where it is not what the group says
-                    if on && state != "Running" { DeviceState { state: p.shown_state() } } else { SrOnly { text: format!(", {state}") } }
+                    div { class: "truncate text-xs text-zinc-600 dark:text-zinc-400", "{p.model} · {p.os}" }
+                }
+                // its numbers: under both from sm up; on a phone's width, where the actions wrap, right under the name
+                if !facts.is_empty() {
+                    Tip { text: gpu_tip, class: "-mt-1.5 block basis-full truncate text-xs text-zinc-600 tabular-nums sm:order-last dark:text-zinc-400", {facts.join(" · ")} }
+                }
+                Actions { p: p.clone() }
+            }
+        }
+    }
+}
+
+/// A device that is off, in no pool: one line with its outline, name, model and version, and Start. The line opens it,
+/// as a tile does.
+#[component]
+fn DeviceRow(p: Phone) -> Element {
+    let target = use_drop_install();
+    let ring = target.ring();
+    let pd = p.clone();
+    rsx! {
+        li { class: "relative flex min-h-12 items-center gap-3 rounded-lg px-4 py-1.5 text-sm hover:bg-zinc-200/50 dark:hover:bg-zinc-800/60 {ring}", "data-device": "{p.id}",
+            ondragover: move |e| target.over(e),
+            ondragleave: move |_| target.leave(),
+            ondrop: move |e| target.on(pd.clone(), e),
+            Shape { p: p.clone() }
+            div { class: "flex min-w-0 flex-1 flex-wrap items-center gap-x-3 sm:flex-nowrap",
+                div { class: "flex max-w-full min-w-0 shrink-0 items-center gap-2",
+                    Tip { text: format!("{} · {} · {}", p.name, p.model, p.os), class: "min-w-0 truncate",
+                        Link { to: Route::phone(&p.id), class: "font-medium after:absolute after:inset-0", "{p.name}" }
+                    }
+                    SrOnly { text: ", Off" }
                     span { class: "relative z-10 inline-flex flex-wrap items-center gap-1.5 empty:hidden", Badges { p: p.clone() } }
                 }
-                // the model gives way first; off, on a phone's width, a line of its own under the name
-                div { class: if on { "truncate text-zinc-600 dark:text-zinc-400" } else { "min-w-0 basis-full truncate text-xs text-zinc-600 sm:basis-auto dark:text-zinc-400" }, "{p.model} · {p.os}"
-                    // below md the columns are not there: the two numbers that change
-                    if running { span { class: "tabular-nums md:hidden", " · {facts[0].1} · {facts[1].1}" } }
-                }
+                // gives way first; on a phone's width a line of its own under the name
+                div { class: "min-w-0 basis-full truncate text-xs text-zinc-600 sm:basis-auto dark:text-zinc-400", "{p.model} · {p.os}" }
             }
-            if on {
-                dl { class: "relative hidden shrink-0 md:flex",
-                    for (k, v, tip) in facts {
-                        div { key: "{k}", class: "flex w-24 flex-col-reverse text-right",
-                            dt { class: "text-xs text-zinc-600 dark:text-zinc-400", "{k}" }
-                            dd { class: "font-medium tabular-nums", Tip { text: tip, "{v}" } }
-                        }
-                    }
-                }
-            }
-            div { class: if on { "flex shrink-0 justify-end sm:w-28" } else { "flex shrink-0 justify-end" }, Actions { p: p.clone() } }
+            Actions { p: p.clone() }
         }
     }
 }
