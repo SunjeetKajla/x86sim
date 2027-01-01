@@ -169,6 +169,10 @@ Notes per toolchain:
   and prints its path to install it later. Remove that directory when finished.
   `--no-build` still refers to the ordinary checkout build and cannot be combined with this option.
   This protects against incidental project writes. Trusted scripts still have access to the host.
+- **Widgets and extensions in React Native and Expo apps.** Targets made with `@bacons/apple-targets`, or any whose
+  files are in an Xcode 16 synchronized folder, build as in Xcode: the folder's files by type, minus the target's
+  exceptions, Icon Composer icons with the asset catalogs. A build for a real iPhone carries each target's
+  `CODE_SIGN_ENTITLEMENTS` in its executable, so `x86sim dev device` registers App Groups and capabilities.
 - **React Native and Expo.** Debug builds load their JavaScript from Metro on the host, which the devices reach as
   their own localhost. `x86sim dev run DIR` starts Metro and edits arrive by Fast Refresh. The first checkout
   uses 8081. If another checkout owns that port, x86Sim starts a separate Metro and passes its address to the

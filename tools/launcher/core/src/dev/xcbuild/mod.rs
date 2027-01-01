@@ -23,6 +23,9 @@ pub(crate) use gen::script_env;
 mod project;
 mod settings;
 mod steps;
+mod synced;
+#[cfg(test)]
+mod tests;
 #[cfg(test)]
 pub(crate) use steps::run as run_step;
 pub(crate) use steps::Step;
@@ -38,6 +41,8 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
+
+const HEADER_EXTS: &[&str] = &[".h", ".hh", ".hpp", ".hxx", ".pch", ".inc", ".ipp", ".tcc"];
 
 fn die<T>(msg: impl std::fmt::Display) -> Result<T> {
     Err(Exit(1, format!("error: {msg}")).into())
@@ -229,16 +234,21 @@ impl Build {
         b.overrides.entry("OBJROOT".into()).or_insert_with(|| path::join(&b.dd, "Build/Intermediates.noindex"));
         // projects name the SDK (SDKROOT = iphoneos); the build uses the one -sdk picked, by its path
         b.overrides.insert("SDKROOT".into(), b.sdkroot.clone());
-        for t in 0..b.ws.targets.len() {
-            b.ws.targets[t].s = b.settings_for(t);
-            if b.ws.targets[t].kind.makes() {
-                b.product_owner.insert(b.ws.targets[t].s.get("FULL_PRODUCT_NAME"), t);
+        b.resolve();
+        Ok(b)
+    }
+
+    /// Each target's settings, then what needs them all: who makes which product, the dependencies
+    fn resolve(&mut self) {
+        for t in 0..self.ws.targets.len() {
+            self.ws.targets[t].s = self.settings_for(t);
+            if self.ws.targets[t].kind.makes() {
+                self.product_owner.insert(self.ws.targets[t].s.get("FULL_PRODUCT_NAME"), t);
             }
         }
-        for t in 0..b.ws.targets.len() {
-            b.ws.targets[t].deps = b.deps(t);
+        for t in 0..self.ws.targets.len() {
+            self.ws.targets[t].deps = self.deps(t);
         }
-        Ok(b)
     }
 
     /// Xcode's own settings for a target (the lowest level)
@@ -318,7 +328,46 @@ impl Build {
             layers.push(c.get("buildSettings").and_then(plist::Value::as_dictionary).map(|d| settings::layer(d, &self.ctx)).unwrap_or_default());
         }
         layers.push(self.overrides.clone());
+        // $(AppIdentifierPrefix), which Xcode makes of the team: entitlements and Info.plists have it, and settings
+        // build on it (KEYCHAIN_GROUP = $(AppIdentifierPrefix)com.example.shared), so it is a setting of the lowest level
+        if matches!(self.ws.targets[t].kind, Kind::App | Kind::Appex) {
+            let prefix = match Settings::new(layers.clone()).get("DEVELOPMENT_TEAM") {
+                team if !team.is_empty() => format!("{team}."),
+                _ if !self.env.is_empty() => format!("{}.", crate::dev::simsign::NO_TEAM),
+                _ => String::new(),
+            };
+            if !prefix.is_empty() {
+                layers[0].extend(["AppIdentifierPrefix", "TeamIdentifierPrefix"].map(|k| (k.to_string(), prefix.clone())));
+            }
+        }
         Settings::new(layers)
+    }
+
+    /// The target whose product a build phase's file is, when another target of the build makes it. Only a reference
+    /// to a built product counts: a vendored Widget.appex is that file, whatever the project's own targets make
+    fn product_target(&self, t: usize, file: &str, reference: &plist::Dictionary) -> Option<usize> {
+        let o = *self.product_owner.get(path::basename(file)).filter(|&&o| o != t)?;
+        let made = self.ws.projects[self.ws.targets[o].proj].obj(s(self.ws.obj(o), "productReference"));
+        (std::ptr::eq(made, reference) || s(reference, "sourceTree") == "BUILT_PRODUCTS_DIR").then_some(o)
+    }
+
+    /// The entitlements of the app and extensions in ORDER, by executable name (the app's own: ""): each one's
+    /// CODE_SIGN_ENTITLEMENTS with its $(VAR)s filled in, as Xcode writes its .xcent
+    fn entitlements(&self, order: &[usize]) -> Result<HashMap<String, std::path::PathBuf>> {
+        let mut out = HashMap::new();
+        for t in order.iter().map(|&i| &self.ws.targets[i]).filter(|t| matches!(t.kind, Kind::App | Kind::Appex)) {
+            let file = t.s.get("CODE_SIGN_ENTITLEMENTS");
+            if file.is_empty() {
+                continue;
+            }
+            let file = path::join(&t.s.get("SRCROOT"), &file);
+            let plist = plist::Value::from_file(&file).with_context(|| format!("CODE_SIGN_ENTITLEMENTS of {}: {file}", t.name))?;
+            let to = path::join(&t.s.get("TARGET_TEMP_DIR"), &format!("{}.xcent", t.s.get("FULL_PRODUCT_NAME")));
+            std::fs::create_dir_all(path::dirname(&to))?;
+            crate::dev::simsign::map_strings(&plist, &|v| t.s.expand(v)).to_file_xml(&to)?;
+            out.insert(if t.kind == Kind::App { String::new() } else { t.s.get("EXECUTABLE_NAME") }, to.into());
+        }
+        Ok(out)
     }
 
     /// The targets a target needs built first: its dependencies (in its project, or another project's by its proxy),
@@ -402,6 +451,13 @@ impl Build {
                 "PBXReferenceProxy" => out.push((path::join(&bp, s(r, "path")), settings, r, String::new())),
                 _ => out.extend(p.ref_path(rid, Some(&bp), Some(&self.sdkroot)).map(|path| (path, settings, r, String::new()))),
             }
+        }
+        // and what the target's synchronized folders hold, in its first phase of the kind
+        let isa = s(ph, "isa");
+        if matches!(isa, "PBXSourcesBuildPhase" | "PBXResourcesBuildPhase") && self.ws.phases(t).into_iter().find(|p| s(p, "isa") == isa).is_some_and(|p| std::ptr::eq(p, ph)) {
+            let synced = self.ws.targets[t].synced.get_or_init(|| synced::Synced::of(&self.ws, t));
+            let files = if isa == "PBXSourcesBuildPhase" { &synced.sources } else { &synced.resources };
+            out.extend(files.iter().map(|f| (f.path.clone(), f.settings.as_ref(), &f.reference, f.lproj.clone())));
         }
         out
     }
@@ -727,18 +783,13 @@ pub fn run(argv: Vec<OsString>) -> Result<i32> {
         println!("** BUILD FAILED **");
         return Ok(1);
     }
-    if let Some(app) = rt.product_path.as_deref().filter(|_| rt.kind == Kind::App && b.sdk.ends_with("simulator")) {
+    if let Some(app) = rt.product_path.as_deref().filter(|_| rt.kind == Kind::App) {
         // Xcode's ad hoc signature: each app / extension built with its CODE_SIGN_ENTITLEMENTS
-        let ents = order
-            .iter()
-            .map(|&i| &b.ws.targets[i])
-            .filter(|t| matches!(t.kind, Kind::App | Kind::Appex))
-            .filter_map(|t| {
-                let e = Some(t.s.get("CODE_SIGN_ENTITLEMENTS")).filter(|e| !e.is_empty())?;
-                Some((if t.kind == Kind::App { String::new() } else { t.s.get("EXECUTABLE_NAME") }, Path::new(&t.s.get("SRCROOT")).join(e)))
-            })
-            .collect();
-        crate::dev::simsign::sign(Path::new(app), &ents, Some(&rt.s.get("DEVELOPMENT_TEAM")))?;
+        if !b.env.is_empty() {
+            crate::dev::simsign::sign(Path::new(app), &b.entitlements(&order)?, Some(&rt.s.get("DEVELOPMENT_TEAM")))?;
+        } else if rt.s.yes("CODE_SIGNING_ALLOWED", true) {
+            crate::dev::simsign::sign_device(Path::new(app), &b.entitlements(&order)?)?;
+        }
     }
     println!("** BUILD SUCCEEDED **");
     if let Some(p) = &rt.product_path {
