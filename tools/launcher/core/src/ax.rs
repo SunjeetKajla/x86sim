@@ -3213,7 +3213,9 @@ pub fn launch_env(inst: &Instance, bundle: &str, args: &[String], env: &[(String
     let before = last(inst);
     // a launch that started nothing, or an app that died at once, is an error with why (appstate.rs)
     let app = crate::appstate::launch(inst, bundle, args, env)?;
-    app.watch(watch)?;
+    // a retail device's apps still put rows into their first page after it is up, and a tap on one that moves is lost
+    // (Settings on an iPhone: 1 of 7 first taps): no less than the usual time there
+    app.watch(if crate::retail::is_retail(&inst.dir) { watch.max(crate::appstate::LAUNCH_WATCH) } else { watch })?;
     // the app in front with elements of its own: a launch screen alone is not yet the app; when that takes longer,
     // the answer says so instead of passing a half-started screen off as the app's
     let shown = after == After::None || wait_screen(inst, Duration::from_secs(20), |s| !app.alive() || is_front(s, bundle));
