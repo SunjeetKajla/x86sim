@@ -1,6 +1,6 @@
 // x86Sim: services on demand on a retail device (core retail/later.rs). launchd starts this as root when an app's
-// libsimshim (simshim_later.c) asks for the service com.x86sim.later: it has launchd enable and load the jobs of the
-// feature the app needs, which the boot had on launchd's list of disabled services. The firmware has no launchctl; these
+// libsimshim (simshim_later.c) asks for the service com.x86sim.later: it has launchd enable and load the job
+// that has the service the app needs, which the boot had on launchd's list of disabled services. The firmware has no launchctl; these
 // are the two requests launchctl makes for "enable" and "bootstrap".
 #include <dispatch/dispatch.h>
 #include <errno.h>
@@ -59,34 +59,30 @@ static int64_t start(const char* label, int domain)
 
 #define DIR_ "/private/var/x86sim/later"
 
-// The feature's jobs, by the boot's list; "loaded-<feature>" tells the apps after this one
-static void load(const char* feature, const char* service, pid_t app)
+// Loads the job that has the service, by the boot's list; "loaded-<label>" tells the programs after this one
+static void load(const char* service, pid_t app)
 {
-	char line[256], want[96], path[256];
-	char bad[256] = "";
-	int n = 0;
-	if (!feature || !service || strspn(feature, "abcdefghijklmnopqrstuvwxyz") != strlen(feature) || snprintf(path, sizeof path, "%s/loaded-%s", DIR_, feature) >= (int) sizeof path)
+	char line[256], want[192], path[256];
+	if (!service || snprintf(want, sizeof want, "S %s ", service) >= (int) sizeof want)
 		return;
-	FILE* f = access(path, F_OK) ? fopen(DIR_ "/services", "re") : NULL;
-	if (!f)
-		return;
-	const uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-	const size_t k = (size_t) snprintf(want, sizeof want, "J %s ", feature);
-	while (fgets(line, sizeof line, f)) {
+	FILE* f = fopen(DIR_ "/services", "re");
+	const size_t k = strlen(want);
+	const char* label = NULL;
+	while (f && !label && fgets(line, sizeof line, f)) {
 		line[strcspn(line, "\n")] = 0;
-		if (!strncmp(line, want, k) && ++n && start(line + k, 0) && start(line + k, 1)) {
-			strlcat(bad, " ", sizeof bad);
-			strlcat(bad, line + k, sizeof bad);
-		}
+		if (!strncmp(line, want, k))
+			label = line + k;
 	}
-	fclose(f);
-	if (!n)
-		return;
-	if ((f = fopen(path, "we")))
+	if (f)
 		fclose(f);
+	if (!label || snprintf(path, sizeof path, "%s/loaded-%s", DIR_, label) >= (int) sizeof path || !access(path, F_OK))
+		return;
+	if ((f = fopen(path, "we")))   // (before it runs: it may ask for others itself)
+		fclose(f);
+	const uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+	const int64_t e = start(label, 0) ? start(label, 1) : 0;
 	if ((f = fopen(DIR_ "/log", "ae"))) {
-		fprintf(f, "%ld %s: pid %d asked for %s: %d jobs in %llu ms", (long) time(NULL), feature, app, service, n, (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t) / 1000000);
-		fprintf(f, "%s%s\n", *bad ? ", not loaded:" : "", bad);
+		fprintf(f, "%ld %s: pid %d asked for %s, %llu ms%s\n", (long) time(NULL), label, app, service, (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t) / 1000000, e ? ", not loaded" : "");
 		fclose(f);
 	}
 }
@@ -102,7 +98,7 @@ int main(void)
 		xpc_connection_set_event_handler(c, ^(xpc_object_t m) {
 			if (xpc_get_type(m) != XPC_TYPE_DICTIONARY)
 				return;
-			load(xpc_dictionary_get_string(m, "feature"), xpc_dictionary_get_string(m, "service"), pid_of(c));
+			load(xpc_dictionary_get_string(m, "service"), pid_of(c));
 			xpc_object_t r = xpc_dictionary_create_reply(m);
 			if (r)
 				xpc_connection_send_message(c, r);

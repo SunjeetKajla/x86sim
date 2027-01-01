@@ -375,12 +375,12 @@ They apply at the next start and can be switched back at any time; nothing in th
 - **Auto, the default for most of them** (an iPhone's and iPad's): Home, Wallet, iCloud, App Store and push, Messages and
   FaceTime, AirDrop and nearby devices, Screen Time and Family, analytics and updates, app marketplaces and Safari
   services start off too, until an app asks for one of their services. libsimshim in that app then has `host/later`
-  (`com.x86sim.later`, root, no process while nobody asks) enable and load the feature's jobs in the running launchd, which
-  takes some 1-50 ms, before the app's request goes on (`host/simshim/compat/simshim_later.c`). A shipped device's libraries
+  (`com.x86sim.later`, root, no process while nobody asks) enable and load the one job that has the service in the running
+  launchd before the app's request goes on; a service started so may ask for others in the same way (`host/simshim/compat/simshim_later.c`). A shipped device's libraries
   call each other directly in the shared cache, so there libsimshim enters libxpc's two functions through a jump instead of
   through dyld's interposing. Daemons, SpringBoard and the system's own extensions ask for these services as well, without
   anybody using them: that does not count, nor does a usage or power log every app writes to (`unasked` in
-  `features-def.json`). `/private/var/x86sim/later/log` in the device says what started which feature. Push registration
+  `features-def.json`). `/private/var/x86sim/later/log` in the device says which process asked for what. Push registration
   goes through a daemon, so `apsd` always stays (`keep`); a phone paired with a watch has AirDrop and nearby devices and
   Messages from the boot. `features set ID on` has a feature from every boot.
 - **Off until asked for:** what x86Sim adds: camera, Bluetooth, motion, background tasks, haptics, NFC, ARKit and the slowed clock.

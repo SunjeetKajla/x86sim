@@ -38,7 +38,8 @@ extern kern_return_t bootstrap_look_up(mach_port_t bp, const char* name, mach_po
 extern kern_return_t bootstrap_look_up2(mach_port_t bp, const char* name, mach_port_t* port, pid_t pid, uint64_t flags);
 
 static char g_dir[PATH_MAX];   // <device>/LaunchDaemons-later; a retail device's: RETAIL_DIR
-static char* g_list;           // its "services" file: "S <service> <feature>" and "J <feature> <label>" lines; NULL: nothing to do
+static char* g_list;           // its "services" file: "S <service> <feature>" and "J <feature> <label>" lines; a retail device's:
+                               // "S <service> <label>" alone; NULL: nothing to do
 
 #if SIMSHIM_RETAIL
 #define RETAIL_DIR "/private/var/x86sim/later"
@@ -56,7 +57,15 @@ static bool asks_for_a_user(void)
 		if (!strcmp(getprogname(), shell[i]))
 			return false;
 #if SIMSHIM_RETAIL
-	return strstr(exe, "/containers/Bundle/Application/") || (!strncmp(exe, "/Applications/", 14) && !strstr(exe, ".appex/"));
+	// (Weather's widget is where the user's apps are: what Apple's own extensions ask for does not count there either.) A
+	// service that runs because an app asked for it asks for that app
+	const char* label = getenv("XPC_SERVICE_NAME");
+	if (strstr(exe, ".appex/"))
+		return label && strncmp(label, "com.apple.", 10);
+	if (strstr(exe, "/containers/Bundle/Application/") || !strncmp(exe, "/Applications/", 14))
+		return true;
+	char loaded[PATH_MAX];
+	return label && *label && snprintf(loaded, sizeof loaded, RETAIL_DIR "/loaded-%s", label) < (int) sizeof loaded && !access(loaded, F_OK);
 #else
 	const char* root = getenv("SIMULATOR_ROOT");
 	return root && (strncmp(exe, root, strlen(root)) || (strstr(exe + strlen(root), "/Applications/") && !strstr(exe, ".appex/")));
@@ -100,11 +109,11 @@ extern void xpc_connection_resume(xpc_connection_t c);
 extern void xpc_connection_cancel(xpc_connection_t c);
 extern void xpc_release(xpc_object_t o);
 
-// Has host/later load the feature's jobs, unless it did already (its "loaded-<feature>")
-static void later_load(const char* service, const char* feature)
+// Has host/later load the one job that has the service, unless it did already (its "loaded-<label>")
+static void later_load(const char* service, const char* label)
 {
 	char done[PATH_MAX];
-	snprintf(done, sizeof done, "%s/loaded-%s", g_dir, feature);
+	snprintf(done, sizeof done, "%s/loaded-%s", g_dir, label);
 	if (!g_connection || !access(done, F_OK))
 		return;
 	xpc_connection_t c = g_connection("com.x86sim.later", NULL, 0);
@@ -113,7 +122,6 @@ static void later_load(const char* service, const char* feature)
 	xpc_connection_set_event_handler(c, ^(xpc_object_t e) { (void) e; });
 	xpc_connection_resume(c);
 	xpc_object_t m = xpc_dictionary_create(NULL, NULL, 0);
-	xpc_dictionary_set_string(m, "feature", feature);
 	xpc_dictionary_set_string(m, "service", service);
 	xpc_object_t r = xpc_connection_send_message_with_reply_sync(c, m);
 	if (r)
@@ -164,13 +172,13 @@ static void later_load(const char* service, const char* feature)
 static void later_need(const char* service)
 {
 	static dispatch_once_t once;
-	char line[256], feature[64] = "";
+	char line[256], feature[128] = "";   // (a retail device's: the job's label)
 	dispatch_once_f(&once, NULL, later_read);
 	if (!g_list || !service)
 		return;
 	const int k = snprintf(line, sizeof line, "\nS %s ", service);
 	const char* at = k < (int) sizeof line ? strstr(g_list, line) : NULL;
-	if (at && sscanf(at + k, "%63[^\n]", feature) == 1)
+	if (at && sscanf(at + k, "%127[^\n]", feature) == 1)
 		later_load(service, feature);
 }
 

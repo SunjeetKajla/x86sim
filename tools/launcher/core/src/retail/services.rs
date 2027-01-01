@@ -3,7 +3,7 @@
 //! (what no retail device can use: tools/fwprep/launchd.go) and what was switched off inside the device stay as they
 //! are: what this adds is noted in `<device>/services-off.json`, and only that is taken back.
 //! A feature on auto starts off too, until an app asks for one of its services: libsimshim in that app then has host/later
-//! enable and load them (host/simshim/compat/simshim_later.c), by the list this writes ([`DEMAND`]).
+//! enable and load the job that has it (host/simshim/compat/simshim_later.c), by the list this writes ([`DEMAND`]).
 use crate::features::{self, Feature, Profile};
 use anyhow::{Context, Result};
 use std::collections::BTreeSet;
@@ -13,7 +13,8 @@ use std::path::Path;
 const LIST: &str = "private/var/db/com.apple.xpc.launchd/disabled.plist";
 const NOTE: &str = "services-off.json";
 
-/// The list of services on demand, in the device: crate::later's "S <service> <feature>" and "J <feature> <label>" lines
+/// Services on demand, in the device: `services`, a line "S <service> <its job's label>" each, and what host/later leaves
+/// beside it
 const DEMAND: &str = "private/var/x86sim/later";
 
 /// The services no switched-on feature needs, of those that are off. `on`: whether it is there from the boot
@@ -23,22 +24,17 @@ fn off(kind: &str, on: impl Fn(&Feature) -> bool) -> BTreeSet<&'static str> {
     of(false).into_iter().filter(|l| !keep.contains(l) && !features::defs().keeps(kind, l)).collect()
 }
 
-/// Writes that list: of the features on auto, the jobs of `off` that the firmware has and nothing else had switched off
+/// Writes that list: the Mach services of the jobs of `off` that the features on auto have and the firmware has
 fn demand(root: &Path, kind: &str, auto: &[&Feature], off: &BTreeSet<&str>) -> Result<()> {
     let unasked = features::defs().unasked.get(kind);
     let dir = root.join(DEMAND);
     let _ = std::fs::remove_dir_all(&dir);
     let mut list = String::from("\n");
-    for f in auto {
-        for l in f.retail.iter().filter(|l| off.contains(l.as_str())) {
-            let Some(job) = crate::mksimdevice::read_dict(&root.join(format!("System/Library/LaunchDaemons/{l}.plist"))) else { continue };
-            list += &format!("J {} {l}\n", f.id);
-            if unasked.is_some_and(|u| u.contains(l)) {
-                continue;
-            }
-            for s in job.get("MachServices").and_then(|m| m.as_dictionary()).into_iter().flat_map(|m| m.keys()) {
-                list += &format!("S {s} {}\n", f.id);
-            }
+    let jobs: BTreeSet<&String> = auto.iter().flat_map(|f| &f.retail).filter(|l| off.contains(l.as_str()) && !unasked.is_some_and(|u| u.contains(l))).collect();
+    for l in jobs {
+        let Some(job) = crate::mksimdevice::read_dict(&root.join(format!("System/Library/LaunchDaemons/{l}.plist"))) else { continue };
+        for s in job.get("MachServices").and_then(|m| m.as_dictionary()).into_iter().flat_map(|m| m.keys()) {
+            list += &format!("S {s} {l}\n");
         }
     }
     if list.len() > 1 {
@@ -114,8 +110,8 @@ mod tests {
         apply(&dev, &dev, false).unwrap();
         assert!(off("com.apple.homed") && !off("com.apple.apsd"));
         let t = text();
-        assert!(t.contains("\nJ homekit com.apple.homed\nS com.apple.homed.xpc homekit\n") && !t.contains("homeeventsd") && !t.contains("apsd"), "{t}");
-        assert!(t.contains("\nJ telemetry com.apple.analyticsd\n") && !t.contains("S com.apple.analyticsd") && t.contains("S com.apple.devicecheckd.xpc telemetry"), "{t}");
+        assert!(t.contains("\nS com.apple.homed.xpc com.apple.homed\n") && !t.contains("homeeventsd") && !t.contains("apsd"), "{t}");
+        assert!(off("com.apple.analyticsd") && !t.contains("analyticsd") && t.contains("S com.apple.devicecheckd.xpc com.apple.devicecheckd\n"), "{t}");
         features::set(&dev, "homekit", true).unwrap();
         apply(&dev, &dev, true).unwrap();
         assert!(!off("com.apple.homed") && off("com.apple.homeeventsd") && !text().contains("homed"));
