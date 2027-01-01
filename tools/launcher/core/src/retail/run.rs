@@ -522,7 +522,7 @@ pub fn run(dir: &Path) -> Result<i32> {
         eprintln!("retail: the guest's daemons: {e:#}");
     }
     if fw.driver == super::Driver::Phone {
-        match super::services::apply(&p.root, dir) {
+        match super::services::apply(&p.root, dir, super::pair::of(&inst).is_some()) {
             Ok(0) => {}
             Ok(n) => eprintln!("retail: {n} services off (switched-off features)"),
             Err(e) => eprintln!("retail: the switched-off features: {e:#}"),

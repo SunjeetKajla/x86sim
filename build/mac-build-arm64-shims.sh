@@ -67,8 +67,8 @@ simshim)
 		# a retail device's: the part that loads x86Sim's libraries where they are wanted, the os_log formatter of
 		# `launch --oslog` / `logs --relaunch`, network capture's part, webinspectord's listener and XCTest's (x86sim test; the rest is
 		# Darling's). In every process, launchd too: nothing more than libobjc, which libdispatch loads into each already
-		tar cf - -C "$X/host/simshim/compat" simshim_load.c simshim_log.c simshim_net.c simshim_rwi.c simshim_xct.c simshim_real.h simshim_log.h -C "$X/host/simshim/diag" oslogdiag.m diagpath.h | build a64sh "$X/host/simshim/arm64$SUF/libsimshim.dylib" "$CC \
-			-O1 -Wall -Wno-unused-variable -Wno-deprecated-declarations -dynamiclib -install_name /usr/lib/x86sim/libsimshim.dylib -DSIMSHIM_OSLOG -DSIMSHIM_RETAIL -lobjc -o libsimshim.dylib simshim_load.c simshim_net.c simshim_rwi.c simshim_xct.c oslogdiag.m"
+		tar cf - -C "$X/host/simshim/compat" simshim_load.c simshim_log.c simshim_net.c simshim_rwi.c simshim_xct.c simshim_later.c simshim_real.h simshim_log.h -C "$X/host/simshim/diag" oslogdiag.m diagpath.h | build a64sh "$X/host/simshim/arm64$SUF/libsimshim.dylib" "$CC \
+			-O1 -Wall -Wno-unused-variable -Wno-deprecated-declarations -dynamiclib -install_name /usr/lib/x86sim/libsimshim.dylib -DSIMSHIM_OSLOG -DSIMSHIM_RETAIL -lobjc -o libsimshim.dylib simshim_load.c simshim_net.c simshim_rwi.c simshim_xct.c simshim_later.c oslogdiag.m"
 		devsign lib "$X/host/simshim/arm64$SUF/libsimshim.dylib"
 		continue
 	fi
@@ -187,6 +187,12 @@ openurl)
 		-O1 -g -Wall -Wno-deprecated-declarations \
 		-fobjc-arc -framework Foundation $([ "$SUF" != -macos ] || echo -framework AppKit -framework CoreServices) -Wl,-sectcreate,__TEXT,__entitlements,openurl.entitlements -o openurl openurl.m"
 	devsign exe "$X/host/openurl/arm64$SUF/openurl" "$X/host/openurl/openurl.entitlements" ;;
+later)
+	# a retail device's services on demand (core retail/later.rs): has launchd start what a boot left out
+	[ -n "$RETAIL" ] || { echo "later: a retail device's (X86SIM_PLATFORM=iphoneos)" >&2; exit 1; }
+	tar cf - -C "$X/host/later" later.c later.entitlements | build_exe a64later "$X/host/later/arm64$SUF/later" "$CC \
+		-O1 -Wall -Wno-availability -Wl,-sectcreate,__TEXT,__entitlements,later.entitlements -o later later.c"
+	devsign exe "$X/host/later/arm64$SUF/later" "$X/host/later/later.entitlements" ;;
 simpair)
 	# a paired retail iPhone's and Watch's daemons (core retail/pair.rs): what they say to the other device, and the pairing
 	[ -n "$RETAIL" ] || { echo "simpair: a retail iPhone's or Watch's (X86SIM_PLATFORM=iphoneos|watchdevice)" >&2; exit 1; }
