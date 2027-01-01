@@ -62,6 +62,7 @@ mod tests {
             "events" => events::Events,
             "flow-run" => flow::Report,
             "flow-shrink" => flow::Shrunk,
+            "flow-disturb" => disturb::Disturbed,
             "flow-suite" => maestro::Suite,
             "walk" => walk::Map,
             "device-delete" => devdelete::Deleted,

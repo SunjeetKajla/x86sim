@@ -153,6 +153,16 @@ per = { tap = "Pay" }
 Put them in the flow, or in a file for all your flows: `flow run login.toml --rules rules.toml`.
 [What a rule can say](reference/AGENT-TOOLS.md#rules)
 
+**Disturb a flow** to see whether your app forgets things: the same steps again, with the app left, the phone locked or
+turned, or a large text size after each one.
+
+```sh
+x86sim --phone work flow run login --disturb all
+```
+
+It says which disturbance made a difference and after which step.
+[The disturbances](reference/AGENT-TOOLS.md#disturbances)
+
 **Maestro tests** run as they are, one file or a whole folder:
 
 ```sh

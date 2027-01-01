@@ -10,6 +10,7 @@
 use crate::ax::El;
 use crate::axtree::{Node, Tree};
 use crate::flow::{self, Failure, Report, StepResult};
+use crate::disturb::Twist;
 use crate::rules::{self, Act, Watch};
 use crate::json::Schema;
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -712,8 +713,6 @@ fn describe(sel: &Value) -> String {
 pub trait Phone: flow::Phone {
     /// The screen as XCUITest sees it ([`crate::axtree::tree`])
     fn tree(&mut self, modal: bool) -> Result<Tree>;
-    /// `n` taps at a point, `delay` apart
-    fn taps(&mut self, at: (f64, f64), n: u32, delay: Duration) -> Result<()>;
     /// A finger from one point to another, as Maestro's driver moves it
     fn swipe(&mut self, from: (f64, f64), to: (f64, f64), ms: u64) -> Result<()>;
     /// The app as if newly installed: its data gone
@@ -754,12 +753,13 @@ struct Run<'a> {
     behind: bool,
     failure: Option<Failure>,
     watch: Watch,
+    twist: Option<&'a Twist>,
     /// what the command being run did, for the rules
     act: Option<Act>,
 }
 
 /// Runs a flow: its onFlowStart, its commands until one fails or breaks one of the `rules`, its onFlowComplete in any case
-pub fn run(f: &Flow, env: &BTreeMap<String, String>, rules: &[Value], phone: &mut dyn Phone) -> Report {
+pub fn run(f: &Flow, env: &BTreeMap<String, String>, rules: &[Value], twist: Option<&Twist>, phone: &mut dyn Phone) -> Report {
     let t0 = Instant::now();
     let mut rep = Report { flow: f.name.clone(), phone: phone.name(), ..Default::default() };
     let mut node = false;
@@ -777,7 +777,7 @@ pub fn run(f: &Flow, env: &BTreeMap<String, String>, rules: &[Value], phone: &mu
     let mut js = Js { env: std::env::vars().filter(|(k, _)| k.starts_with("MAESTRO_")).collect(), ..Default::default() };
     js.env.insert("MAESTRO_FILENAME".into(), stem(&f.path));
     js.env.extend(env.clone());
-    let mut r = Run { phone, js, steps: vec![], depth: 0, acted: Instant::now(), notify: None, behind: f.behind, failure: None, watch: Watch::default(), act: None };
+    let mut r = Run { phone, js, steps: vec![], depth: 0, acted: Instant::now(), notify: None, behind: f.behind, failure: None, watch: Watch::default(), twist, act: None };
     let mut app = String::new();
     let res = r.js.define(f.config.get("env")).and_then(|()| {
         app = r.js.fill(&f.config.get("appId").map(txt).unwrap_or_default())?;
@@ -841,9 +841,9 @@ impl Run<'_> {
         let ms = t.elapsed().as_millis() as u64;
         // (the commands inside one had their own look at the rules)
         if matches!(r, Ok(Did::It(_))) && c.body.is_none() && self.failure.is_none() {
-            if let Some((name, what)) = self.watch.step(self.act.as_ref(), self.phone).into_iter().next() {
-                let error = rules::broken(&name, &what);
-                self.failure = Some(Failure { step: at + 1, tool: name, kind: "rule".into(), error: error.clone() });
+            let wrong = self.watch.step(self.act.as_ref(), self.phone).into_iter().next().map(|(name, what)| ("rule", name.clone(), rules::broken(&name, &what)));
+            if let Some((kind, tool, error)) = wrong.or_else(|| self.twist?.after(at + 1, app, self.phone, &mut self.watch)) {
+                self.failure = Some(Failure { step: at + 1, tool, kind: kind.into(), error: error.clone() });
                 self.steps[at].screen = Some(self.phone.screen());
                 r = Err(anyhow!(error));
             }
@@ -1203,6 +1203,7 @@ impl Run<'_> {
             Some(n) => n,
             None => num(a, "repeat")?.map_or(1, |n| n.max(1.0) as u32),
         };
+        let n = if n == 1 && self.twist.is_some_and(|t| t.doubles(self.steps.len())) { 2 } else { n };
         for retry in [a.get("retryTapIfNoChange").is_some_and(|v| truthy(&txt(v))), false] {
             let (s, p) = if anywhere {
                 let s = self.look()?;
@@ -1494,7 +1495,7 @@ pub fn run_all((flows, strict): (Vec<Flow>, usize), env: &BTreeMap<String, Strin
     let t0 = Instant::now();
     let mut s = Suite::default();
     for (i, f) in flows.iter().enumerate() {
-        let r = run(f, env, rules, phone);
+        let r = run(f, env, rules, None, phone);
         say(&r);
         let stop = !r.ok && i < strict;
         s.flows.push(r);

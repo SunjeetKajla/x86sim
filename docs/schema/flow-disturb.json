@@ -1,0 +1,112 @@
+{
+  "$defs": {
+    "Disturbance": {
+      "description": "How one disturbance went",
+      "properties": {
+        "came": {
+          "description": "on the last screen of the disturbed run only",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "failure": {
+          "description": "how the flow failed, when it did not get to its end",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "leave, lock, rotate, text-size, dark, memory, double-tap or reopen",
+          "type": "string"
+        },
+        "lost": {
+          "description": "on the last screen of the plain run only",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ok": {
+          "description": "it made no difference",
+          "type": "boolean"
+        },
+        "runs": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "steps": {
+          "description": "the steps it has to come after to make the difference",
+          "items": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "ok",
+        "runs"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim flow run F --disturb KINDS --json`, MCP flow_run with `disturb`: whether each disturbance made a difference",
+  "properties": {
+    "changes_by_itself": {
+      "description": "what was different between the two plain runs: left out",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "disturbances": {
+      "items": {
+        "$ref": "#/$defs/Disturbance"
+      },
+      "type": "array"
+    },
+    "failure": {
+      "description": "how the plain run failed: then nothing else ran",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "flow": {
+      "type": "string"
+    },
+    "ms": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "ok": {
+      "description": "the flow passes, and nothing made a difference",
+      "type": "boolean"
+    },
+    "phone": {
+      "type": "string"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "flow",
+    "phone",
+    "ok",
+    "ms",
+    "disturbances"
+  ],
+  "title": "Disturbed",
+  "type": "object"
+}

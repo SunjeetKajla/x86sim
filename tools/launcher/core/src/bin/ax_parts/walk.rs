@@ -5,11 +5,12 @@ use anyhow::{bail, ensure, Context, Result};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use x86sim_core::mksimdevice::read_dict;
+use x86sim_core::disturb::Kind;
 use x86sim_core::walk::{self, Device, Limits, Map};
 use x86sim_core::{instance, json};
 
 const USAGE: &str = "usage: x86sim [--phone NAME] walk BUNDLEID [-o MAP.json] [--screens N] [--depth N] [--controls N] [--minutes N]
-                                      [--deny WORD]... [--allow WORD]... [--rules FILE]... [--inputs FILE] [--switches] [--json]
+                                      [--deny WORD]... [--allow WORD]... [--rules FILE]... [--inputs FILE] [--switches] [--disturb KIND,...] [--json]
        x86sim walk show MAP.json [--mermaid]
        x86sim walk route MAP.json NAME [--rules FILE]... [--inputs FILE] [-o FLOW.toml]
        x86sim walk tests MAP.json -o FOLDER [--rules FILE]... [--inputs FILE]
@@ -23,7 +24,8 @@ const USAGE: &str = "usage: x86sim [--phone NAME] walk BUNDLEID [-o MAP.json] [-
   nothing leads out of is reported as a dead end.
   --inputs: a TOML or JSON table of what to type into which field (by its label, * for any other), so that the walk
   gets past forms; the map does not hold the texts, a flow written with --inputs does. --switches: tap those too, and
-  back again.
+  back again. --disturb: on each new screen do and undo leave (home and back), lock, rotate, text-size, dark or memory
+  (all: each of them); the screen has to be the same after it.
   show: the map as text, or a Mermaid flowchart. route: the shortest way to a screen (its title or id), a control
   (its label) or where a rule was broken (its name), as a flow (x86sim flow run repeats it, flow shrink cuts it down).
   tests: a flow per screen that goes there and checks that it is up. diff: what is gone (-), new (+) or leads elsewhere
@@ -60,6 +62,10 @@ pub fn run(pick: impl Fn() -> Result<instance::Instance>, mut a: Vec<String>) ->
         lim.inputs = walk::inputs(Path::new(&f))?;
     }
     lim.switches = flag(&mut a, "--switches");
+    if let Some(k) = need(&mut a, "--disturb")? {
+        lim.disturb = Kind::list(&k)?;
+        ensure!(!lim.disturb.iter().any(|k| matches!(k, Kind::DoubleTap | Kind::Reopen)), "--disturb: double-tap and reopen are for flows (x86sim flow run F --disturb)");
+    }
     let mut rules = vec![];
     while let Some(f) = need(&mut a, "--rules")? {
         rules.extend(x86sim_core::rules::load(Path::new(&f))?);
@@ -109,7 +115,7 @@ pub fn run(pick: impl Fn() -> Result<instance::Instance>, mut a: Vec<String>) ->
             if lim.deny.is_empty() && !lang.starts_with("en") {
                 eprintln!("x86sim walk: the words left alone (Delete, Buy, ...) are English and this device's language is {lang}: add yours with --deny");
             }
-            let held = walk::walk(&mut m, &mut Device(&inst, app), &lim, &rules, &mut |m| m.write(&file), &mut |l| eprintln!("{l}"))?;
+            let held = walk::walk(&mut m, &mut Device(&inst, app, &mut |tool, args| crate::mcp::call_on(&inst, tool, args)), &lim, &rules, &mut |m| m.write(&file), &mut |l| eprintln!("{l}"))?;
             if as_json {
                 json::print(&m)?;
             } else {

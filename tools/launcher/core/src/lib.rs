@@ -118,6 +118,7 @@ pub mod later;
 pub mod limits;
 /// SpringBoard liveness: a phone whose shell stopped answering is "hung"
 pub mod liveness;
+pub mod disturb;
 pub mod documents;
 pub mod key;
 pub mod keymap;

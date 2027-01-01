@@ -10,11 +10,11 @@
           ]
         },
         "rule": {
-          "description": "the rule's name",
+          "description": "the rule's name; \"undisturbed by leave\" (rotate, ...) of a screen that was not the same after it",
           "type": "string"
         },
         "screen": {
-          "description": "the screen (its id) a control was tapped on; none: the app's start",
+          "description": "the screen (its id) a control was tapped on, or that a disturbance changed; none: the app's start",
           "type": [
             "string",
             "null"

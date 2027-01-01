@@ -21,6 +21,7 @@
 //! "General"}`) is one too. A step may carry a `name` for the report. `[[rules]]` say what must hold after every step
 //! ([`crate::rules`]).
 use crate::ddmin;
+use crate::disturb::{self, Twist};
 use crate::json::Schema;
 use crate::rules::{self, Act, Eyes, RuleResult, Watch};
 use anyhow::{anyhow, bail, Context, Result};
@@ -28,7 +29,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The CLI's names of steps whose MCP tool is named otherwise
 const ALIASES: &[(&str, &str)] = &[("launch", "app_launch"), ("terminate", "app_terminate"), ("open", "open_url"), ("env", "sim_env")];
@@ -379,6 +380,8 @@ pub trait Phone: Eyes {
     fn check(&self, tool: &str, args: &Value) -> Result<()>;
     /// One tool call on the phone: its text answer, or why it failed
     fn call(&mut self, tool: &str, args: &Value) -> Result<String>;
+    /// `n` taps at a point, `delay` between them
+    fn taps(&mut self, at: (f64, f64), n: u32, delay: Duration) -> Result<()>;
     /// The screen as text (a snapshot): what a failed step's report shows
     fn screen(&mut self) -> String;
     /// The newest crash record of an app (a new one after a step: the app crashed)
@@ -417,11 +420,11 @@ pub struct StepResult {
 pub struct Failure {
     /// the failing step's number in the flow file (0: the setup or the flow itself)
     pub step: usize,
-    /// the failing step's tool; the name of a rule that was broken
+    /// the failing step's tool; the name of a rule that was broken, or of a disturbance that could not be made
     pub tool: String,
     /// expect (a check that failed), timeout (waited for something that did not come), not-found (nothing matched a
     /// target), crash (the setup's app crashed: a new crash record), rule (a rule was broken after the
-    /// step), setup (the setup failed), invalid (a step the tools do not take; nothing ran), error (anything else)
+    /// step), disturb (a disturbance could not be made), setup (the setup failed), invalid (a step the tools do not take; nothing ran), error (anything else)
     pub kind: String,
     pub error: String,
 }
@@ -486,6 +489,11 @@ pub fn step_line(text: &str) -> String {
 /// Runs `flow` on `phone`: its setup, then its steps (only those at `keep`, indices into `steps`, when given), until
 /// one fails. Every step is checked first: a bad one fails the run with nothing run.
 pub fn run(flow: &Flow, keep: Option<&[usize]>, phone: &mut dyn Phone) -> Report {
+    run_with(flow, keep, None, phone)
+}
+
+/// [`run`] with something happening after its steps ([`crate::disturb`])
+pub fn run_with(flow: &Flow, keep: Option<&[usize]>, twist: Option<&Twist>, phone: &mut dyn Phone) -> Report {
     let t0 = Instant::now();
     let mut r = Report { flow: flow.name.clone(), phone: phone.name(), ..Default::default() };
     let fail = |step: usize, tool: &str, kind: &str, error: String| Some(Failure { step, tool: tool.into(), kind: kind.into(), error });
@@ -535,24 +543,30 @@ pub fn run(flow: &Flow, keep: Option<&[usize]>, phone: &mut dyn Phone) -> Report
     let mark0 = app.map(|a| phone.crash_mark(a));
     for (k, (i, s)) in chosen.iter().enumerate() {
         let t = Instant::now();
-        let res = phone.call(&s.tool, &Value::Object(s.args.clone()));
+        let args = Value::Object(s.args.clone());
+        let twice = s.tool == "tap" && twist.is_some_and(|t| t.doubles(i + 1));
+        let res = if twice { disturb::tap_twice(&args, phone) } else { phone.call(&s.tool, &args) };
         let ms = t.elapsed().as_millis() as u64;
+        let mut wrong = None;
+        if res.is_ok() {
+            let rule = |(name, what): (String, String)| ("rule", name.clone(), rules::broken(&name, &what));
+            wrong = watch.step(Some(&Act::of(s)), phone).into_iter().next().map(rule);
+            wrong = wrong.or_else(|| twist?.after(i + 1, app.unwrap_or(""), phone, &mut watch));
+            if k + 1 == chosen.len() {
+                wrong = wrong.or_else(|| watch.end(phone).into_iter().next().map(rule));
+            }
+        }
         let crashed = app.and_then(|a| phone.crash_mark(a).filter(|m| mark0.as_ref() != Some(&Some(m.clone()))));
         let step = s.label.clone().unwrap_or_else(|| s.line());
-        let broken = if res.is_ok() && crashed.is_none() { watch.step(Some(&Act::of(s)), phone).into_iter().next().or_else(|| if k + 1 == chosen.len() { watch.end(phone).into_iter().next() } else { None }) } else { None };
-        let mut tool = s.tool.as_str();
         let err = match (&res, &crashed) {
-            (_, Some(m)) => Some(("crash", format!("{} crashed (new crash record {m}){}", app.unwrap_or(""), res.as_ref().err().map(|e| format!("; the step: {e:#}")).unwrap_or_default()))),
-            (Err(e), None) => Some((kind_of(&s.tool, &format!("{e:#}")), format!("{e:#}"))),
-            (Ok(_), None) => broken.as_ref().map(|(name, what)| {
-                tool = name;
-                ("rule", rules::broken(name, what))
-            }),
+            (_, Some(m)) => Some(("crash", s.tool.clone(), format!("{} crashed (new crash record {m}){}", app.unwrap_or(""), res.as_ref().err().map(|e| format!("; the step: {e:#}")).unwrap_or_default()))),
+            (Err(e), None) => Some((kind_of(&s.tool, &format!("{e:#}")), s.tool.clone(), format!("{e:#}"))),
+            (Ok(_), None) => wrong,
         };
         match err {
             None => r.steps.push(StepResult { n: i + 1, step, status: "passed".into(), ms, output: res.ok().map(|o| step_line(&o)), ..Default::default() }),
-            Some((kind, error)) => {
-                r.failure = fail(i + 1, tool, kind, error.clone());
+            Some((kind, tool, error)) => {
+                r.failure = fail(i + 1, &tool, kind, error.clone());
                 r.steps.push(StepResult { n: i + 1, step, status: "failed".into(), ms, error: Some(error), screen: Some(phone.screen()), ..Default::default() });
                 r.steps.extend(chosen[k + 1..].iter().map(|(i, s)| skipped(*i, s)));
                 break;
@@ -921,6 +935,9 @@ mod tests {
     }
 
     impl Phone for Fake {
+        fn taps(&mut self, _: (f64, f64), _: u32, _: std::time::Duration) -> Result<()> {
+            bail!("no")
+        }
         fn name(&self) -> String {
             "fake".into()
         }
@@ -1036,6 +1053,9 @@ mod tests {
         }
 
         impl Phone for Right {
+            fn taps(&mut self, at: (f64, f64), n: u32, d: Duration) -> Result<()> {
+                self.0.taps(at, n, d)
+            }
             fn name(&self) -> String {
                 self.0.name()
             }
