@@ -1076,7 +1076,7 @@ GuestThread::GuestThread() {
     // dylibs, the dyld cache (placed files start at 0x2ac000000) and dyld_sim. Not an app's or its frameworks': Dart has one.
     // A new runtime's cache and dyld_sim are checked by core/src/flagscan.rs.
     c.no_flags_returned[1] = {0x180000000ull, 0x2ac000000ull};
-    if (const Placement *p = placement_find("/usr/lib/dyld_sim")) c.no_flags_returned[2] = {p->addr, p->addr + p->slot};
+    if (const auto p = placement_find("/usr/lib/dyld_sim")) c.no_flags_returned[2] = {p->addr, p->addr + p->slot};
     // Of the dyld cache only libobjc still has exclusives, for retain and release, which take the value for counts and flags. An app's or
     // its frameworks' may be a list's, where a value that was changed and changed back is not the same (dynarmic's tests/A64/exclusive.cpp).
     c.exclusives_by_value = {0x180000000ull, 0x2ac000000ull};
