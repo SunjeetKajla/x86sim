@@ -376,6 +376,8 @@ x86sim walk com.example.app --shards 3 --install MyApp.app
 
 The app has to be on every device: in the saved one, or put there with `--install`. Pool devices go back afterwards.
 
+[A faster clock](USAGE.md#a-faster-clock) (`x86sim clock 4`) shortens each run as well.
+
 ### Walking an app
 
 `x86sim walk` goes through an app by itself and writes the map of its screens (`tools/launcher/core/src/walk.rs`). No

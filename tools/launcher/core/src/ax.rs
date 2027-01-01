@@ -1821,6 +1821,9 @@ pub fn settle(inst: &Instance, quiet: Duration, max: Duration) -> Settled {
 /// none, at `first`, or at `idle` if no frame came at all (`drew`: the screen drew since the change, taken as moving
 /// at the start); at `max` in any case.
 fn still(inst: &Instance, drew: bool, idle: Duration, first: Duration, quiet: Duration, max: Duration) -> Settled {
+    // on a phone whose clock goes faster, what moves is over sooner
+    let soon = |d: Duration| crate::clock::real(&inst.dir, d).clamp(d.min(Duration::from_millis(60)), d);
+    let (idle, first, quiet) = (soon(idle), soon(first), soon(quiet));
     let t0 = Instant::now();
     let end = t0 + max;
     let mut ring = Ring::new(&screen_ring(inst));

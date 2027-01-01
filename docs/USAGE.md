@@ -111,6 +111,9 @@ x86sim memwarn                                  # a memory warning
 **Slow motion.** `x86sim clock 0.5` runs a simulated device at half speed: animations, timers and scrolling together,
 so a recording shows every frame. Turn it on first with `x86sim features set clock on` and a restart.
 
+`x86sim clock 4` is the opposite, for tests: animations and waits are over four times sooner.
+[When that helps, and when it doesn't](reference/USAGE.md#a-faster-clock)
+
 ## Hardware the simulator lacks
 
 Apple's Simulator has no camera, no motion sensors, no Bluetooth and no NFC. x86Sim can give your app virtual ones, in

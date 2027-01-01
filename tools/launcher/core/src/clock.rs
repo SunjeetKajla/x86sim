@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{fence, AtomicU64, Ordering};
 use std::time::Duration;
 
-/// The speeds a phone can be set to
-const SPEEDS: std::ops::RangeInclusive<f64> = 0.05..=1.0;
-/// A phone catches up at twice real time, and takes at least this long (ns)
+/// The speeds a phone can be set to. Faster than real time, what it waits for is over sooner, and what it computes takes
+/// more of its time: an app that needs a second for something real (a server, much work) seems slower to itself
+const SPEEDS: std::ops::RangeInclusive<f64> = 0.05..=4.0;
+/// A phone that is behind catches up at twice real time, one that is ahead waits at half; at least this long (ns)
 const CATCH_UP: i64 = 100_000_000;
 
 // The file, u64s: the magic, `cur` (its lowest bit: which of the two pairs is good), the pairs. A pair is two stretches of
@@ -140,7 +141,7 @@ impl File {
 
     fn catch_up(&self) {
         while self.lag() != 0 {
-            let long = |lag: i64| lag.abs().max(CATCH_UP);
+            let long = |lag: i64| (if lag < 0 { -2 * lag } else { lag }).max(CATCH_UP);
             // (rounded down: the last step, under 1 us, goes forward)
             let fast = self.set(|lag| (ONE as i128 + (lag as i128 * ONE as i128).div_euclid(long(lag) as i128)) as u64);
             if self.put(fast, Stretch { r0: fast.r0 + long(fast.lag0) as u64, lag0: 0, q: ONE }) {
@@ -189,6 +190,7 @@ pub fn status(inst: &Instance) -> String {
     let (speed, lag) = ((s.q as f64 / ONE as f64 * 1e4).round() / 1e4, s.lag(n));
     match lag {
         0 => format!("speed {speed}"),
+        l if l < 0 => format!("speed {speed}, {:.3} s ahead of real time", -lag as f64 / 1e9),
         _ => format!("{} {speed}, {:.3} s behind real time", if speed > 1.0 { "catching up at" } else { "speed" }, lag as f64 / 1e9),
     }
 }
@@ -196,7 +198,7 @@ pub fn status(inst: &Instance) -> String {
 fn active(inst: &Instance) -> Result<File> {
     anyhow::ensure!(crate::devlife::running(&inst.dir), "{} is off: its clock starts on real time (x86sim start)", inst.name);
     let Some(c) = File::open(&inst.dir) else {
-        bail!("{} runs on real time: its clock can be slowed when it started with the feature \"clock\" (x86sim features set clock on, then x86sim restart)", inst.name);
+        bail!("{} runs on real time: its clock can go at another speed when it started with the feature \"clock\" (x86sim features set clock on, then x86sim restart)", inst.name);
     };
     c.lock()?;
     Ok(c)
@@ -209,8 +211,8 @@ pub fn set(inst: &Instance, speed: f64) -> Result<()> {
     Ok(())
 }
 
-/// Brings the phone's clock back to real time without a restart: it runs twice as fast until it is there, then at 1 by
-/// itself. Returns when that has begun.
+/// Brings the phone's clock back to real time without a restart: it runs twice as fast until it is there (half as fast
+/// when it is ahead), then at 1 by itself. Returns when that has begun.
 pub fn catch_up(inst: &Instance) -> Result<()> {
     active(inst)?.catch_up();
     Ok(())
@@ -248,6 +250,15 @@ mod tests {
         c.catch_up();
         sleep_until(c.pair().1.r0);
         assert_eq!((c.at(mono()).q, c.lag()), (ONE, 0));
+        // faster, and ahead: it waits at half speed until real time is there
+        c.set(|_| 4 * ONE);
+        assert!((real(&dir, AT).as_secs_f64() * 4.0 - 0.1).abs() < 1e-6);
+        std::thread::sleep(Duration::from_millis(20));
+        c.set(|_| ONE);
+        assert!(c.lag() < -50_000_000, "60 ms in 20 ms at 4");
+        c.catch_up();
+        let (slow, end) = c.pair();
+        assert!(slow.q * 2 <= ONE + 100_000 && slow.q > 0 && (end.lag0, end.q) == (0, ONE) && slow.lag(end.r0).abs() < 1000, "{} {}", slow.q, slow.lag(end.r0));
         crate::features::set(&dir, "clock", false).unwrap();
         assert!(boot(&dir).unwrap().is_none() && File::open(&dir).is_none());
         std::fs::remove_dir_all(&dir).unwrap();

@@ -248,7 +248,7 @@ recording format and how it works: [protocols/MOTION.md](../protocols/MOTION.md)
 For motion that x86Sim does not show whole in real time, or that is too fast to look at. An app's code is translated, and
 most of a frame's work is on one thread, the app's main thread. Where that takes longer than a frame, frames are missing,
 on a fast computer with many cores too. `x86sim clock [PHONE] 0.5` makes every clock and timer in the device go at half
-speed (0.05 to 1): animations, scrolling, an app's own timers and its JavaScript, all together. The device then has twice
+speed (0.05 to 1; above 1: [a faster clock](#a-faster-clock)): animations, scrolling, an app's own timers and its JavaScript, all together. The device then has twice
 as long for each frame, and a recording (its times are the device's) shows the motion as it is. Off by default (the hub's
 features, `x86sim features set clock on`, then `x86sim restart`): Apple's simulator has no such clock. Its Slow
 Animations slows animations and leaves timers as they are.
@@ -261,6 +261,23 @@ The network, the GPU, file dates, CPU times and the time limits of x86sim's own 
 answer from the network seems to come twice as fast, and a new file is dated ahead of the device's clock. A wait that
 runs while the speed changes keeps the end it had: sped up, it ends late; slowed, it can end early if it is a timeout of
 `select`, `kevent` or a Mach message, or a timer.
+
+#### A faster clock
+
+`x86sim clock 4` makes the device's clocks and timers go up to four times as fast. What a test mostly waits for, animations
+and the moment the screen stands still, is over sooner, and the commands wait less for it:
+
+| iPhone 17 Pro, iOS 27.2 | `clock 1` | `clock 2` | `clock 4` |
+|---|---|---|---|
+| a flow of 8 steps | 7.6 s | 4.0 s | 2.7 s |
+| `walk` through an app of 7 screens | 30 s | | 13 s |
+
+- **What the device computes does not get faster,** nor does a real server. To an app both seem slower: at 4, a server that
+  takes 0.5 s takes 2 s by the app's clock, and a limit of its own (or one of iOS's) may run out. Use mocks, whose delays
+  are the device's, and go back to 1 when a failure could come from this.
+- **The device's date runs ahead,** by 3 seconds for each second at 4. `clock 1` keeps the difference, `clock catchup` lets
+  the device wait at half speed until real time is there.
+- Timeouts of `expect`, `wait-for` and rules stay in real time.
 
 ### Haptics
 
