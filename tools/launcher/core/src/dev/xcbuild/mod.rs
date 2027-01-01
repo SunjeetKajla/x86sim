@@ -570,7 +570,7 @@ impl Build {
             "// x86Sim: {real} for a clang that instantiates used members of class templates\n#pragma once\n#pragma clang system_header\n#include \"{real}\"\n#undef SWIFT_INLINE_THUNK_USED_ATTRIBUTE\n#define SWIFT_INLINE_THUNK_USED_ATTRIBUTE\n"
         );
         std::fs::create_dir_all(path::join(&d, "swiftToCxx")).ok()?;
-        gen::write_if_changed(&path::join(&d, "swiftToCxx/_SwiftCxxInteroperability.h"), text.as_bytes()).ok()?;
+        crate::dev::write_if_changed(&path::join(&d, "swiftToCxx/_SwiftCxxInteroperability.h"), text.as_bytes()).ok()?;
         Some(d)
     }
 }

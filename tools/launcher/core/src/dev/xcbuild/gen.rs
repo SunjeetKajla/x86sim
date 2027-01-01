@@ -6,6 +6,7 @@ use super::project::{flag, ids, s, Kind};
 use super::settings::{c99ext, Settings};
 use super::steps::Step;
 use super::{path, Build};
+use crate::dev::write_if_changed;
 use anyhow::{Context, Result};
 use indexmap::IndexMap;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -101,15 +102,6 @@ fn unextended_overlay(modules: &str, unextended: &str, headers: &str, swift_head
         roots += &format!("    }},\n    {{\n{}", dir(headers, h, ext));
     }
     format!("{{\n  \"version\": 0,\n  \"use-external-names\": false,\n  \"case-sensitive\": false,\n  \"roots\": [{{\n{roots}  }}]\n}}\n")
-}
-
-/// Writes a file when its bytes differ (ninja then sees no change)
-pub(super) fn write_if_changed(p: &str, data: &[u8]) -> Result<()> {
-    if std::fs::read(p).is_ok_and(|d| d == data) {
-        return Ok(());
-    }
-    std::fs::create_dir_all(path::dirname(p))?;
-    std::fs::write(p, data).with_context(|| p.to_string())
 }
 
 fn to_json(v: &plist::Value) -> serde_json::Value {
