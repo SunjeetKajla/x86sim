@@ -390,7 +390,7 @@ void clock_wrap(u32 i) {
         {"_kevent", c_kevent<32, 12, 16, -1, 5>}, {"_kevent64", c_kevent<48, 12, 16, 40, 6>},
         {"_kevent_qos", c_kevent<72, 24, 32, 48, -1>}, {"_kevent_id", c_kevent<72, 24, 32, 48, -1>},
     };
-    const auto it = m.find(g_thunks[i].name);
+    const auto it = m.find(g_thunks[i].name.c_str());
     if (it == m.end() || g_thunks[i].fn == h_missing) return;
     if (g_base.size() <= i) g_base.resize(i + 1);
     g_base[i] = g_thunks[i].fn;

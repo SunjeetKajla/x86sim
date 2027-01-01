@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <mutex>
 #include <shared_mutex>
@@ -178,8 +179,15 @@ struct GuestThread final : Dynarmic::A64::UserCallbacks {
 
 // ---- the svc boundary -------------------------------------------------------------------------------------------
 // Guest code reaches native code through 8-byte stubs "svc #i; ret". Thunk i has a handler and a native target.
+// A thunk's name: in one text with all others (a std::string for each of the 1,900 took every process 50 KB more)
+struct ThunkName {
+    const char *s;
+    const char *c_str() const { return s; }
+    size_t find(std::string_view part) const { return std::string_view(s).find(part); }
+    friend bool operator==(ThunkName a, std::string_view b) { return a.s == b; }
+};
 struct Thunk {
-    std::string name;
+    ThunkName name;
     Handler fn;
     const void *native = nullptr;  // target of the generic handlers
     int nfixed = 0;                // variadic: number of fixed arguments

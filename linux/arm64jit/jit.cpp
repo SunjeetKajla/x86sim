@@ -1428,7 +1428,7 @@ void GuestThread::CallSVC(uint32_t swi) {
         if (swi >= thunk_count()) die("svc #%u at %#lx: no such thunk", swi, (unsigned long)jit->GetPC() - 4);
         if (g_count_thunks) __atomic_fetch_add(&g_thunk_counts[swi], 1, __ATOMIC_RELAXED);
         if (g_trace) {
-            const std::string &nm = g_thunks[swi].name;
+            const ThunkName nm = g_thunks[swi].name;
             bool path = nm.find("open") != std::string::npos || nm.find("stat") != std::string::npos ||
                         nm.find("access") != std::string::npos || nm.find("getattr") != std::string::npos ||
                         nm.find("readlink") != std::string::npos || nm.find("realpath") != std::string::npos ||
@@ -1468,7 +1468,7 @@ void GuestThread::CallSVC(uint32_t swi) {
         // by (name, lr, caller's lr, x0 low bits for timer arms), the top 20 every 4096 calls
         static const char *th = getenv("X86SIM_A64_THUNK_HIST");
         if (th) {
-            const std::string &nm = g_thunks[swi].name;
+            const ThunkName nm = g_thunks[swi].name;
             bool hit = false;
             for (std::string l = std::string(th) + ","; !l.empty() && !hit;) {
                 const std::string sub = l.substr(0, l.find(','));
@@ -1510,7 +1510,7 @@ void GuestThread::CallSVC(uint32_t swi) {
         u64 mh = 0, mopt = 0, mlr = 0; u32 msid = ~0u;
         if (is_msg) {
             clock_gettime(CLOCK_MONOTONIC, &m0);
-            const std::string &nm = g_thunks[swi].name;
+            const ThunkName nm = g_thunks[swi].name;
             if ((nm == "_mach_msg" || nm == "_mach_msg_overwrite") && x(0) > 0x10000) { mh = x(0); mopt = x(1); }
             mlr = x(30);
             if (mh && (mopt & 1)) msid = rd<u32>(mh + 20);
