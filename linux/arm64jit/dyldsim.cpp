@@ -423,6 +423,19 @@ const Index &index_for(u64 vec, u64 count, uint32_t gen) {  // g_seg_mu held
 }
 }  // namespace
 
+// Forgets what the scans and the search by address keep of each loader (names, segments, their indexes): 0.25 MB in a daemon
+// of 450 libraries. The next one reads it again from the loaders and their headers.
+void dyld_scan_forget() {
+    {
+        std::lock_guard<std::mutex> lk(g_ld_mu);
+        decltype(g_ld){}.swap(g_ld);
+        decltype(g_scans){}.swap(g_scans);
+    }
+    std::lock_guard<std::mutex> lk(g_seg_mu);
+    decltype(g_segs){}.swap(g_segs);
+    g_idx = Index{};
+}
+
 std::optional<uint32_t> dyld_scan_read_code(u64 a) {
     if (a == g_loop_a && a) return 0xd4000001u | (kDyldScanSvcA << 5);
     if (a == g_loop_b && a) return 0xd4000001u | (kDyldScanSvcB << 5);
