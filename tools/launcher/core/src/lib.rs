@@ -52,6 +52,7 @@ pub mod axact;
 pub mod axaudit;
 /// VoiceOver preferences left on by automation (XCUIDevice's voiceOverService), cleared at boot and on pool release
 pub mod axreset;
+pub mod axtree;
 pub mod axinspect;
 pub mod boot;
 pub mod bootwatch;

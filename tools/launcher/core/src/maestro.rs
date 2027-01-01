@@ -7,7 +7,8 @@
 //! every permission. Where x86Sim differs: docs/reference/TESTING.md "Maestro flows".
 //!
 //! `${...}`: a plain variable is looked up here; anything else is JavaScript, which Node runs (maestro.js).
-use crate::ax::{El, Snapshot};
+use crate::ax::El;
+use crate::axtree::{Node, Tree};
 use crate::flow::{self, Failure, Report, StepResult};
 use crate::json::Schema;
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -97,7 +98,7 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
 // The files
 
 /// The YAML documents of a file as JSON values. A plain scalar stays the text it was written as (`inputText: 0612` is
-/// "0612", as Maestro reads it), but for true, false and null.
+/// "0612", as Maestro reads it), but for true, false, null and a number that reads back the same (3, not 1.10).
 fn documents(text: &str) -> Result<Vec<Value>> {
     #[derive(Default)]
     struct Load {
@@ -130,6 +131,7 @@ fn documents(text: &str) -> Result<Vec<Value>> {
                         (TScalarStyle::Plain, "true" | "True" | "TRUE") => json!(true),
                         (TScalarStyle::Plain, "false" | "False" | "FALSE") => json!(false),
                         (TScalarStyle::Plain, "" | "~" | "null" | "Null" | "NULL") => Value::Null,
+                        (TScalarStyle::Plain, _) => serde_json::from_str::<serde_json::Number>(&s).ok().filter(|n| n.to_string() == s).map_or(Value::String(s), Value::Number),
                         _ => Value::String(s),
                     };
                     self.add(v, anchor);
@@ -183,6 +185,8 @@ pub struct Flow {
     start: Vec<Cmd>,
     cmds: Vec<Cmd>,
     complete: Vec<Cmd>,
+    /// config.yaml's platform.ios.snapshotKeyHonorModalViews is false: what is behind a modal view is looked at too
+    behind: bool,
 }
 
 impl Flow {
@@ -215,6 +219,7 @@ impl Flow {
             complete: hook("onFlowComplete")?,
             cmds: commands(&list, path, from)?,
             config,
+            behind: false,
         })
     }
 
@@ -296,7 +301,7 @@ impl Cmd {
         let own = (COMMANDS.iter().any(|(n, _, m)| *n == self.name && *m == TAP)).then_some(&args);
         let others = ["visible", "notVisible", "element", "from", "cropOn"].map(|k| self.args.get(k));
         for s in [own].into_iter().chain(others).chain(cond("when")).chain(cond("while")).flatten() {
-            select(s, &[])?;
+            select(s, &[], &[])?;
         }
         self.body.as_ref().map_or(Ok(()), |b| b.check(node))
     }
@@ -353,6 +358,8 @@ pub fn plan(path: &Path, include: &[String], exclude: &[String]) -> Result<(Vec<
     let order = texts(c["executionOrder"].get("flowsOrder"));
     let place = |f: &Flow| order.iter().position(|o| *o == f.name || *o == stem(&f.path)).unwrap_or(order.len());
     flows.sort_by_key(place);
+    let behind = c["platform"]["ios"]["snapshotKeyHonorModalViews"] == json!(false);
+    flows.iter_mut().for_each(|f| f.behind = behind);
     let strict = c["executionOrder"]["continueOnFailure"] == json!(false);
     let first = if strict { flows.iter().filter(|f| place(f) < order.len()).count() } else { 0 };
     Ok((flows, first))
@@ -444,29 +451,29 @@ fn scripts(v: &Value, node: &mut bool) {
 struct Js {
     env: BTreeMap<String, String>,
     copied: Option<String>,
-    node: Option<Node>,
+    node: Option<Engine>,
 }
 
-struct Node {
+struct Engine {
     child: std::process::Child,
     answers: std::sync::mpsc::Receiver<String>,
 }
 
-impl Drop for Node {
+impl Drop for Engine {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
 
-impl Node {
-    fn start() -> Result<Node> {
+impl Engine {
+    fn start() -> Result<Engine> {
         let node = crate::dev::which("node").context(NO_NODE)?;
         let mut child = std::process::Command::new(node).args(["-e", include_str!("maestro.js")]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn()?;
         let out = child.stdout.take().context("node's output")?;
         let (tx, answers) = std::sync::mpsc::channel();
         std::thread::spawn(move || BufReader::new(out).lines().map_while(Result::ok).try_for_each(|l| tx.send(l)));
-        Ok(Node { child, answers })
+        Ok(Engine { child, answers })
     }
 
     fn ask(&mut self, q: &Value) -> Result<Value> {
@@ -486,7 +493,7 @@ impl Js {
             return Ok((self.env.get(script).cloned().unwrap_or_else(|| if script.is_empty() { "" } else { "undefined" }.into()), String::new()));
         }
         if self.node.is_none() {
-            self.node = Some(Node::start()?);
+            self.node = Some(Engine::start()?);
         }
         let q = json!({"script": script, "dir": file.and_then(Path::parent), "env": self.env, "copied": self.copied});
         let r = self.node.as_mut().context("node")?.ask(&q);
@@ -539,50 +546,41 @@ struct Pattern {
     plain: String,
 }
 
+/// Letters beyond ASCII in lower case: this engine's any-case matching knows only ASCII's, Kotlin's all
+fn lower(s: &str) -> String {
+    s.chars().flat_map(|c| if c.is_ascii() { vec![c] } else { c.to_lowercase().collect() }).collect()
+}
+
 impl Pattern {
     fn of(s: &str) -> Result<Pattern> {
-        let re = regex_lite::Regex::new(&format!(r"(?ism)\A(?:{s})\z"));
+        let re = regex_lite::Regex::new(&format!(r"(?ism)\A(?:{})\z", lower(s)));
         // Maestro takes what is no regular expression as plain text; one that only this engine cannot read is an error
         if re.is_err() && ["(?=", "(?!", "(?<=", "(?<!", "\\p{", "\\P{"].iter().any(|x| s.contains(x)) {
             bail!("{s:?}: lookahead, lookbehind and \\p{{...}} are not supported in a selector");
         }
-        Ok(Pattern { re: re.ok(), plain: crate::ax::fold(s) })
+        Ok(Pattern { re: re.ok(), plain: s.into() })
     }
 
     fn is(&self, t: &str) -> bool {
-        crate::ax::fold(t) == self.plain || self.re.as_ref().is_some_and(|r| r.is_match(t) || r.is_match(&crate::ax::canon(t)))
+        let line = t.replace('\n', " ");
+        // (a label's line breaks are spaces already in the app's own tree, not in the one XCTest gives Maestro)
+        self.plain == t || self.plain == line || self.plain.replace('\n', " ") == line || self.re.as_ref().is_some_and(|r| r.is_match(&lower(t)) || r.is_match(&lower(&line)))
     }
 }
 
-/// The elements a selector looks through: those on screen in the app's order; alerts over the app first, what a touch
-/// cannot reach and the status bar last
-fn on_screen(s: &Snapshot) -> Vec<&El> {
-    let mut v: Vec<&El> = s.elements.iter().filter(|e| !e.offscreen).collect();
-    v.sort_by_key(|e| (e.covered, match e.layer.as_str() { "system" => 0, "status" => 2, _ => 1 }));
-    v
+fn inside(all: &[Node], mut e: usize, of: usize) -> bool {
+    while let Some(p) = all[e].parent {
+        if p == of {
+            return true;
+        }
+        e = p;
+    }
+    false
 }
 
-fn holds(a: &El, b: &El) -> bool {
-    let ([ax, ay, aw, ah], [bx, by, bw, bh]) = (a.frame, b.frame);
-    !std::ptr::eq(a, b) && a.pid == b.pid && bx >= ax - 0.5 && by >= ay - 0.5 && bx + bw <= ax + aw + 0.5 && by + bh <= ay + ah + 0.5
-}
-
-fn checked(e: &El) -> bool {
-    e.role == "switch" && matches!(e.value.as_deref(), Some("1" | "on" | "On"))
-}
-
-fn traits(name: &str) -> Result<fn(&El) -> bool> {
-    Ok(match name {
-        "text" => |e| e.label.is_some() || e.value.is_some(),
-        "long-text" => |e| [&e.label, &e.value].into_iter().flatten().any(|t| t.chars().count() > 200),
-        "square" => |e| (1.0 - e.frame[2] / e.frame[3]).abs() < 0.03,
-        t => bail!("traits: text, long-text or square, not {t:?}"),
-    })
-}
-
-/// The elements of `all` a selector (a text, or its fields) matches, best first: Orchestra's buildFilter. x86Sim's
-/// screen is a list, not a tree: an element is another's child when its frame is inside the other's.
-fn select<'a>(sel: &Value, all: &[&'a El]) -> Result<Vec<&'a El>> {
+/// The elements a selector (a text, or its fields) matches among `scope` (places in `all`, in the tree's order), best
+/// first: Orchestra's buildFilter and its Filters
+fn select(sel: &Value, all: &[Node], scope: &[usize]) -> Result<Vec<usize>> {
     let plain;
     let o = match sel {
         Value::Object(o) => o,
@@ -592,74 +590,82 @@ fn select<'a>(sel: &Value, all: &[&'a El]) -> Result<Vec<&'a El>> {
         }
     };
     ensure!(!o.contains_key("css"), "css: for web flows only");
-    let mut els = all.to_vec();
+    let mut els = scope.to_vec();
     if let Some(p) = o.get("childOf") {
-        let parent = select(p, all)?.first().copied();
-        els.retain(|e| parent.is_some_and(|p| std::ptr::eq(p, *e) || holds(p, e)));
+        let parent = select(p, all, scope)?.first().copied();
+        els.retain(|e| parent.is_some_and(|p| p == *e || inside(all, *e, p)));
     }
-    let given = els.len();
+    let scope = els.clone();
+    let mut basic = false;
     for (k, v) in o {
         let yes = || v.as_bool().unwrap_or_else(|| truthy(&txt(v)));
-        match k.as_str() {
-            "text" => {
-                let p = Pattern::of(&txt(v))?;
-                let whole = |e: &&El| [&e.label, &e.value].into_iter().flatten().any(|t| p.is(t));
-                // a row's texts are one element here, "Model Name, iPhone 17 Pro", and one each in Maestro's tree
-                let part = |e: &&El| e.label.as_deref().is_some_and(|l| l.contains(", ") && l.split(", ").any(|t| p.is(t)));
-                if els.iter().any(whole) {
-                    els.retain(whole);
-                } else {
-                    els.retain(part);
-                }
-            }
-            "id" => {
-                let p = Pattern::of(&txt(v))?;
-                els.retain(|e| e.id.as_deref().is_some_and(|i| p.is(i) || i.rsplit('/').next().is_some_and(|i| p.is(i))));
-            }
-            "width" | "height" => {
-                let (want, near) = (num(o, k)?, num(o, "tolerance")?.unwrap_or(0.0));
-                els.retain(|e| want.is_none_or(|w| (e.frame[if k == "width" { 2 } else { 3 }].round() - w).abs() <= near));
-            }
-            "traits" => {
-                for t in txt(v).split_whitespace() {
-                    let is = traits(t)?;
-                    els.retain(|e| is(e));
-                }
-            }
-            "enabled" => els.retain(|e| e.enabled == yes()),
-            "selected" => els.retain(|e| e.selected == yes()),
-            "focused" => els.retain(|e| e.focused == yes()),
-            "checked" => els.retain(|e| checked(e) == yes()),
-            _ => {}
-        }
-    }
-    // of matches inside one another (a row and its text) the innermost
-    if els.len() < given {
-        let found = els.clone();
-        els.retain(|a| !found.iter().any(|b| holds(a, b) && a.frame != b.frame));
-    }
-    for (k, v) in o {
-        let at: Option<fn(&El, &El) -> bool> = match k.as_str() {
-            "below" => Some(|e, o| e.frame[1] > o.frame[1]),
-            "above" => Some(|e, o| e.frame[1] < o.frame[1]),
-            "leftOf" => Some(|e, o| e.frame[0] < o.frame[0]),
-            "rightOf" => Some(|e, o| e.frame[0] > o.frame[0]),
-            "containsChild" | "containsDescendants" => Some(holds),
+        let want = match k.as_str() {
+            "text" | "id" => Some(Pattern::of(&txt(v))?),
             _ => None,
         };
-        if let Some(at) = at {
-            for s in v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice) {
-                let others = select(s, all)?;
-                els.retain(|e| others.iter().any(|x| at(e, x)));
+        let near = num(o, "tolerance")?.unwrap_or(0.0);
+        let size = if matches!(k.as_str(), "width" | "height") { num(o, k)? } else { None };
+        let is: Box<dyn Fn(&Node) -> bool> = match (k.as_str(), want) {
+            ("text", Some(p)) => Box::new(move |e| [&e.value, &e.hint, &e.label].into_iter().flatten().any(|t| p.is(t))),
+            ("id", Some(p)) => Box::new(move |e| e.id.as_deref().is_some_and(|i| p.is(i) || i.rsplit('/').next().is_some_and(|i| p.is(i)))),
+            ("width", _) => Box::new(move |e| size.is_none_or(|s| (e.size().0 as f64 - s).abs() <= near)),
+            ("height", _) => Box::new(move |e| size.is_none_or(|s| (e.size().1 as f64 - s).abs() <= near)),
+            ("traits", _) => {
+                let names: Vec<String> = txt(v).split_whitespace().map(str::to_string).collect();
+                if let Some(t) = names.iter().find(|t| !["text", "long-text", "square"].contains(&t.as_str()) && !t.contains("${")) {
+                    bail!("traits: text, long-text or square, not {t:?}");
+                }
+                // ("text" is every element: Maestro's iOS driver gives each one a text, if an empty one)
+                Box::new(move |e| {
+                    names.iter().all(|t| match t.as_str() {
+                        "long-text" => e.value.as_ref().is_some_and(|v| v.chars().count() > 200),
+                        "square" => (1.0 - e.size().0 as f64 / e.size().1 as f64).abs() < 0.03,
+                        _ => true,
+                    })
+                })
             }
+            ("enabled", _) => Box::new(move |e| e.enabled == yes()),
+            ("selected", _) => Box::new(move |e| e.selected == yes()),
+            ("focused", _) => Box::new(move |e| e.focused == yes()),
+            ("checked", _) => Box::new(move |e| e.checked == yes()),
+            _ => continue,
+        };
+        basic = true;
+        els.retain(|e| is(&all[*e]));
+    }
+    // of matches inside one another (a button and its text) the innermost
+    if basic {
+        let found = els.clone();
+        els.retain(|a| !found.iter().any(|b| inside(all, *b, *a)));
+    }
+    for (k, v) in o {
+        let at: fn(&[Node], usize, usize) -> bool = match k.as_str() {
+            "below" => |a, e, o| a[e].at[1] > a[o].at[1],
+            "above" => |a, e, o| a[e].at[1] < a[o].at[1],
+            "leftOf" => |a, e, o| a[e].at[0] < a[o].at[0],
+            "rightOf" => |a, e, o| a[e].at[0] > a[o].at[0],
+            "containsChild" => |a, e, o| a[o].parent == Some(e),
+            "containsDescendants" => |a, e, o| inside(a, o, e),
+            _ => continue,
+        };
+        for s in v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice) {
+            // a descendant is asked by itself, the others as a selector of their own
+            let others = if k == "containsDescendants" { scope.iter().map(|e| select(s, all, &[*e])).collect::<Result<Vec<_>>>()?.concat() } else { select(s, all, &scope)? };
+            els.retain(|e| others.iter().any(|x| at(all, *e, *x)));
         }
     }
     if let Some(i) = num(o, "index")? {
-        els.sort_by(|a, b| (a.frame[1], a.frame[0]).partial_cmp(&(b.frame[1], b.frame[0])).unwrap_or(std::cmp::Ordering::Equal));
+        els.sort_by_key(|e| (all[*e].at[1], all[*e].at[0]));
         let i = if i < 0.0 { els.len() as i64 + i as i64 } else { i as i64 };
         els = usize::try_from(i).ok().and_then(|i| els.get(i).copied()).into_iter().collect();
     }
     Ok(els)
+}
+
+/// The first element of the tree a selector matches
+fn first(sel: &Value, t: &Tree) -> Result<Option<Node>> {
+    let all: Vec<usize> = (0..t.nodes.len()).collect();
+    Ok(select(sel, &t.nodes, &all)?.first().map(|e| t.nodes[*e].clone()))
 }
 
 /// A number field (still text, maybe a script's value); a text with `${` in it is no number yet (Cmd::check)
@@ -684,6 +690,11 @@ fn point(s: &str, [x, y, w, h]: [f64; 4]) -> Result<(f64, f64)> {
     s.split_once(',').and_then(|(a, b)| Some((x + part(a, w)?, y + part(b, h)?))).ok_or_else(|| anyhow!("{s:?}: a point is \"x, y\" or \"x%, y%\""))
 }
 
+/// An element's x, y, width, height
+fn frame(e: &Node) -> [f64; 4] {
+    [e.at[0] as f64, e.at[1] as f64, e.size().0 as f64, e.size().1 as f64]
+}
+
 fn describe(sel: &Value) -> String {
     let plain = match sel {
         Value::Object(o) if o.len() == 1 => o.get("text"),
@@ -698,7 +709,8 @@ fn describe(sel: &Value) -> String {
 
 /// What a Maestro flow needs of a phone besides its tools
 pub trait Phone: flow::Phone {
-    fn snapshot(&mut self) -> Result<Snapshot>;
+    /// The screen as XCUITest sees it ([`crate::axtree::tree`])
+    fn tree(&mut self, modal: bool) -> Result<Tree>;
     /// `n` taps at a point, `delay` apart
     fn taps(&mut self, at: (f64, f64), n: u32, delay: Duration) -> Result<()>;
     /// The app as if newly installed: its data gone
@@ -735,6 +747,8 @@ struct Run<'a> {
     acted: Instant,
     /// what to answer an app's question about notifications with (launchApp's permissions)
     notify: Option<bool>,
+    /// what is behind a modal view counts ([`Flow::behind`])
+    behind: bool,
     failure: Option<Failure>,
 }
 
@@ -754,7 +768,7 @@ pub fn run(f: &Flow, env: &BTreeMap<String, String>, phone: &mut dyn Phone) -> R
     let mut js = Js { env: std::env::vars().filter(|(k, _)| k.starts_with("MAESTRO_")).collect(), ..Default::default() };
     js.env.insert("MAESTRO_FILENAME".into(), stem(&f.path));
     js.env.extend(env.clone());
-    let mut r = Run { phone, js, steps: vec![], depth: 0, acted: Instant::now(), notify: None, failure: None };
+    let mut r = Run { phone, js, steps: vec![], depth: 0, acted: Instant::now(), notify: None, behind: f.behind, failure: None };
     let mut app = String::new();
     let res = r.js.define(f.config.get("env")).and_then(|()| {
         app = r.js.fill(&f.config.get("appId").map(txt).unwrap_or_default())?;
@@ -862,21 +876,27 @@ impl Run<'_> {
 
     /// The screen; an app's question about notifications is answered as launchApp's permissions say, as Maestro's
     /// driver does (no simctl privacy service covers it)
-    fn look(&mut self) -> Result<Snapshot> {
-        let s = self.phone.snapshot()?;
+    fn look(&mut self) -> Result<Tree> {
+        let s = self.phone.tree(!self.behind)?;
         let Some(allow) = self.notify else { return Ok(s) };
         let label = |e: &&El, t: &str| e.layer == "system" && e.label.as_deref().is_some_and(|l| crate::ax::canon(l).contains(t));
-        if !s.elements.iter().any(|e| label(&e, "Would Like to Send You Notifications")) {
+        if !s.snap.elements.iter().any(|e| label(&e, "Would Like to Send You Notifications")) {
             return Ok(s);
         }
         let want = if allow { "Allow" } else { "Don't Allow" };
-        match s.elements.iter().find(|e| e.role == "button" && e.label.as_deref().is_some_and(|l| crate::ax::canon(l) == want)) {
+        match s.snap.elements.iter().find(|e| e.role == "button" && e.label.as_deref().is_some_and(|l| crate::ax::canon(l) == want)) {
             Some(b) => {
                 self.call("tap", json!({"target": format!("@{}", b.r)}))?;
-                self.phone.snapshot()
+                self.phone.tree(!self.behind)
             }
             None => Ok(s),
         }
+    }
+
+    /// Waits until the screen stands still, 3 s at most, as Maestro does after an action
+    fn settle(&mut self) -> Result<Did> {
+        self.call("wait", json!({"still": true, "seconds": 3, "after": "none"}))?;
+        done("")
     }
 
     /// What is left of `t`, counted from the last action
@@ -884,13 +904,13 @@ impl Run<'_> {
         t.saturating_sub(self.acted.elapsed())
     }
 
-    fn find(&mut self, sel: &Value, within: Duration) -> Result<(El, Snapshot)> {
+    fn find(&mut self, sel: &Value, within: Duration) -> Result<(Node, Tree)> {
         let t0 = Instant::now();
         loop {
             let s = self.look();
             if let Ok(s) = &s {
-                if let Some(e) = select(sel, &on_screen(s))?.first() {
-                    return Ok(((*e).clone(), s.clone()));
+                if let Some(e) = first(sel, s)? {
+                    return Ok((e, s.clone()));
                 }
             }
             if t0.elapsed() >= within {
@@ -901,15 +921,31 @@ impl Run<'_> {
         }
     }
 
+    /// [`Run::find`], once the element stands still (a page coming in, a list that scrolls on): at most 3 s
+    fn still(&mut self, sel: &Value, within: Duration) -> Result<(Node, Tree)> {
+        let (mut e, mut s) = self.find(sel, self.left(within))?;
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(60));
+            let Ok((e2, s2)) = self.find(sel, Duration::ZERO) else { break };
+            let same = e2.at == e.at && !s2.snap.animating;
+            (e, s) = (e2, s2);
+            if same {
+                break;
+            }
+        }
+        Ok((e, s))
+    }
+
     /// Whether the element is gone within `t`: not there for half a second, with every app answering
     fn gone(&mut self, sel: &Value, within: Duration) -> Result<bool> {
         let t0 = Instant::now();
         let mut since: Option<Instant> = None;
         loop {
             let s = self.look()?;
-            if !select(sel, &on_screen(&s))?.is_empty() {
+            if first(sel, &s)?.is_some() {
                 since = None;
-            } else if s.busy_apps.is_empty() && since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(500) {
+            } else if s.snap.busy_apps.is_empty() && since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(500) {
                 return Ok(true);
             }
             if since.is_none() && t0.elapsed() >= within {
@@ -1032,7 +1068,7 @@ impl Run<'_> {
             }
             "copyTextFrom" => {
                 let (e, _) = self.find(&sel(), self.left(wait))?;
-                let t = [e.value, e.label].into_iter().flatten().find(|t| !t.is_empty());
+                let t = [e.value, e.hint, e.label].into_iter().flatten().find(|t| !t.is_empty());
                 self.js.copied = Some(t.ok_or_else(|| anyhow!("{}: has no text to copy", describe(&sel())))?);
                 done("")
             }
@@ -1064,7 +1100,8 @@ impl Run<'_> {
                     "LANDSCAPE_RIGHT" => "landscapeRight",
                     o => bail!("setOrientation: PORTRAIT, UPSIDE_DOWN, LANDSCAPE_LEFT or LANDSCAPE_RIGHT, not {o:?}"),
                 };
-                self.call("sim_orientation", json!({"set": o})).and_then(|_| done(""))
+                self.call("sim_orientation", json!({"set": o}))?;
+                self.settle()
             }
             "setDarkMode" | "toggleDarkMode" => {
                 let dark = match s("value").to_lowercase().as_str() {
@@ -1134,16 +1171,22 @@ impl Run<'_> {
             None => num(a, "repeat")?.map_or(1, |n| n.max(1.0) as u32),
         };
         for retry in [a.get("retryTapIfNoChange").is_some_and(|v| truthy(&txt(v))), false] {
-            let (target, p, rev) = if anywhere {
+            let (s, p) = if anywhere {
                 let s = self.look()?;
-                (None, point(at.as_deref().unwrap_or(""), [0.0, 0.0, s.screen.0, s.screen.1])?, s.rev)
+                let p = point(at.as_deref().unwrap_or(""), [0.0, 0.0, s.snap.screen.0, s.snap.screen.1])?;
+                (s, p)
             } else {
-                let (e, s) = self.find(&sel, self.left(wait))?;
-                let p = at.as_deref().map(|p| point(p, e.frame)).transpose()?;
-                (p.is_none().then(|| format!("@{}", e.r)), p.unwrap_or_else(|| e.tap_point(s.screen)), s.rev)
+                let (e, s) = self.still(&sel, wait)?;
+                let p = at.as_deref().map(|p| point(p, frame(&e))).transpose()?.unwrap_or_else(|| e.center());
+                (s, p)
             };
-            // one tap on an element goes by its ref: the tool waits for it to stand still, and drives a TV's focus
-            let mut q = target.map_or_else(|| json!({"x": p.0, "y": p.1}), |t| json!({"target": t}));
+            let was = s.signature();
+            // where no finger reaches the screen (a TV's remote, a Vision Pro) the element there is named instead
+            let named = s.snap.elements.iter().filter(|_| matches!(s.snap.platform.as_str(), "tvos" | "xros")).find(|e| {
+                let [x, y, w, h] = e.frame;
+                e.layer != "status" && p.0 >= x && p.0 <= x + w && p.1 >= y && p.1 <= y + h
+            });
+            let mut q = named.map_or_else(|| json!({"x": p.0, "y": p.1}), |e| json!({"target": format!("@{}", e.r)}));
             match n {
                 0 => {
                     q["ms"] = json!(3000);
@@ -1152,10 +1195,10 @@ impl Run<'_> {
                 1 => drop(self.call("tap", q)?),
                 n => {
                     self.phone.taps(p, n, millis(a, "delay", 100)?)?;
-                    self.call("wait", json!({"still": true, "seconds": 3, "after": "none"}))?;
+                    self.settle()?;
                 }
             }
-            if !retry || self.look()?.rev != rev {
+            if !retry || self.look()?.signature() != was {
                 break;
             }
         }
@@ -1170,16 +1213,19 @@ impl Run<'_> {
         if on("clearState") {
             self.phone.clear_app(id)?;
         }
+        let stop = a.get("stopApp").is_none_or(|v| truthy(&txt(v)));
         match a.get("permissions") {
             Some(p) => self.permissions(id, Some(p))?,
-            // all of them unless the flow says otherwise; an app that is not installed is the launch's error
-            None => drop(self.permissions(id, Some(&json!({"all": "allow"})))),
+            // all of them unless the flow says otherwise; an app that is not installed is the launch's error. Not when
+            // the app is to go on: a permission granted ends a running app (Apple's simctl privacy does too)
+            None if stop => drop(self.permissions(id, Some(&json!({"all": "allow"})))),
+            None => {}
         }
-        if a.get("stopApp").is_none_or(|v| truthy(&txt(v))) {
+        if stop {
             self.call("app_terminate", json!({"bundle_id": id, "after": "none"}))?;
         }
-        // as UserDefaults reads them: -key value
-        let args: Vec<String> = a.get("arguments").and_then(Value::as_object).into_iter().flatten().flat_map(|(k, v)| [format!("-{}", k.trim_start_matches('-')), txt(v)]).collect();
+        // as Maestro passes them: a text as UserDefaults reads it (-key value), true, false and numbers without the dash
+        let args: Vec<String> = a.get("arguments").and_then(Value::as_object).into_iter().flatten().flat_map(|(k, v)| [if v.is_string() { format!("-{k}") } else { k.clone() }, txt(v)]).collect();
         self.call("app_launch", json!({"bundle_id": id, "args": args}))?;
         done("")
     }
@@ -1215,14 +1261,20 @@ impl Run<'_> {
         done("")
     }
 
+    /// The last `n` letters of the field with the focus taken out, as the software keyboard would: a press on a hardware
+    /// key makes iOS take a hardware keyboard as in use, and the software one stays away from then on
     fn erase(&mut self, n: usize) -> Result<Did> {
         let s = self.look()?;
-        let len = s.focused_el().and_then(|e| e.value.as_ref()).map(|v| v.chars().count());
-        if len.is_some_and(|l| l <= n) {
-            self.call("type", json!({"text": "", "clear": true}))?;
-        } else {
-            for _ in 0..n {
-                self.call("key", json!({"key": "delete", "after": "none"}))?;
+        let field = s.snap.focused_el().filter(|e| e.role != "securefield").and_then(|e| e.value.clone());
+        match field.map(|v| v.chars().collect::<Vec<_>>()) {
+            Some(v) => {
+                let left: String = v[..v.len().saturating_sub(n)].iter().collect();
+                self.call("type", json!({"text": left, "clear": true}))?;
+            }
+            None => {
+                for _ in 0..n {
+                    self.call("key", json!({"key": "delete", "after": "none"}))?;
+                }
             }
         }
         done("")
@@ -1230,8 +1282,10 @@ impl Run<'_> {
 
     fn key(&mut self, name: &str) -> Result<Did> {
         let (tool, q) = match name.to_lowercase().as_str() {
+            // into the field with the focus; without one, the key
+            "enter" if self.call("type", json!({"text": "\n"})).is_ok() => return done(""),
             "enter" => ("key", json!({"key": "return"})),
-            "backspace" => ("key", json!({"key": "delete"})),
+            "backspace" => return self.erase(1),
             k @ ("tab" | "escape") => ("key", json!({"key": k})),
             k @ ("home" | "lock") => ("press", json!({"button": k})),
             "volume up" => ("press", json!({"button": "volup"})),
@@ -1252,7 +1306,7 @@ impl Run<'_> {
 
     /// A keyboard on screen: its delete key, as Maestro's driver looks for it
     fn keyboard(&mut self) -> Result<bool> {
-        Ok(self.look()?.elements.iter().any(|e| !e.offscreen && (e.role == "key" || e.id.as_deref() == Some("delete"))))
+        Ok(self.look()?.nodes.iter().any(|e| e.id.as_deref() == Some("delete")))
     }
 
     fn hide_keyboard(&mut self) -> Result<Did> {
@@ -1269,7 +1323,7 @@ impl Run<'_> {
 
     /// A swipe between two points given as parts of the screen
     fn swipe_by(&mut self, from: (f64, f64), to: (f64, f64), ms: u64) -> Result<Did> {
-        let (w, h) = self.look()?.screen;
+        let (w, h) = self.look()?.snap.screen;
         self.swipe_at((from.0 * w, from.1 * h), (to.0 * w, to.1 * h), ms)
     }
 
@@ -1283,8 +1337,8 @@ impl Run<'_> {
         let dir = a.get("direction").map(|d| txt(d).to_uppercase());
         if let (Some(f), Some(d)) = (a.get("from"), &dir) {
             let (e, s) = self.find(f, self.left(wait))?;
-            let p = f.get("point").map(|p| point(&txt(p), e.frame)).transpose()?.unwrap_or_else(|| e.center(s.screen));
-            return self.swipe_at(p, edge(d, p, s.screen)?, ms);
+            let p = f.get("point").map(|p| point(&txt(p), frame(&e))).transpose()?.unwrap_or_else(|| e.center());
+            return self.swipe_at(p, edge(d, p, s.snap.screen)?, ms);
         }
         if let Some(d) = dir {
             let (from, to) = match d.as_str() {
@@ -1297,7 +1351,7 @@ impl Run<'_> {
             return self.swipe_by(from, to, ms);
         }
         let (Some(from), Some(to)) = (a.get("start"), a.get("end")) else { bail!("swipe: a direction, or start and end") };
-        let (w, h) = self.look()?.screen;
+        let (w, h) = self.look()?.snap.screen;
         self.swipe_at(point(&txt(from), [0.0, 0.0, w, h])?, point(&txt(to), [0.0, 0.0, w, h])?, ms)
     }
 
@@ -1318,10 +1372,10 @@ impl Run<'_> {
         let (t0, within, mut tries) = (Instant::now(), millis(a, "timeout", 20000)?, 0);
         loop {
             let s = self.look()?;
-            let (w, h) = s.screen;
-            if let Some(e) = select(sel, &on_screen(&s))?.first() {
-                let [x, y, ew, eh] = e.frame;
-                let seen = ((x + ew).min(w) - x.max(0.0)).max(0.0) * ((y + eh).min(h) - y.max(0.0)).max(0.0) / (ew * eh).max(1.0);
+            let (w, h) = s.snap.screen;
+            if let Some(e) = first(sel, &s)? {
+                let [x, y, ew, eh] = frame(&e);
+                let seen = e.shown((w, h));
                 let mid = match dir.as_str() {
                     "DOWN" => y + eh / 2.0 < 0.7 * h,
                     "UP" => y + eh / 2.0 > 0.3 * h,
@@ -1345,7 +1399,7 @@ impl Run<'_> {
     fn shot(&mut self, path: &Path, crop: Option<&Value>, wait: Duration) -> Result<()> {
         let mut q = json!({"path": path, "scale": 1});
         if let Some(c) = crop {
-            q["region"] = json!(self.find(c, self.left(wait))?.0.frame);
+            q["region"] = json!(frame(&self.find(c, self.left(wait))?.0));
         }
         self.phone.call("screenshot", &q).map(drop)
     }
