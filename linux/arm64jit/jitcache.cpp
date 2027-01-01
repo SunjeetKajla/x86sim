@@ -330,10 +330,11 @@ bool placement_claim(const Placement &p, int fd) {
 
 void jitcache_prepare(const std::string &cache_path, const std::string &exe) {
     // Speed 7: FastDispatch table per process: 256K entries (4 MB) for apps and backboardd, whose hot sets need it;
-    // 64K (1 MB) for daemons. X86SIM_A64_FD_ENTRIES=n overrides.
+    // 16K (256 KB) for daemons, as ikernel: its hash touches every page of it even in a small one, and with 64K a
+    // starting phone had 100 MB of them. X86SIM_A64_FD_ENTRIES=n overrides.
     {
         const char *b = strrchr(exe.c_str(), '/');
-        size_t n = exe.find(".app/") != std::string::npos || (b && !strcmp(b + 1, "backboardd")) ? 0x40000 : 0x10000;
+        size_t n = exe.find(".app/") != std::string::npos || (b && !strcmp(b + 1, "backboardd")) ? 0x40000 : 0x4000;
         if (const char *e = getenv("X86SIM_A64_FD_ENTRIES")) n = strtoul(e, nullptr, 0);
         Dynarmic::A64::Jit::SetFastDispatchEntries(n);
     }
