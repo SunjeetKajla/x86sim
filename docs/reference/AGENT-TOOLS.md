@@ -116,8 +116,8 @@ status bar: 2:23 AM | Cellular: No signal | 100% battery power: Not charging
 - **Forms and controls**: `fill` types a whole form in one call (each field scrolled into view, tapped, focused,
   emptied and typed; optionally a submit). `set_value` sets a slider, switch, stepper, segmented control, picker
   wheel or date picker as a touch would. `drag` presses, holds to lift, moves and drops.
-- **Checks**: `expect` checks a target's label, value, state or count and answers PASS or FAIL with what is there
-  instead; `wait_for` takes the same conditions. Numbers in a target match exactly.
+- **Checks**: `expect` checks a target's label, value, state, count or number (`min`, `max`: the first number in its
+  value, else its label; `$1,205.50` is 1205.5) and answers PASS or FAIL with what is there instead; `wait_for` takes the same conditions. Numbers in a target match exactly.
 - **`batch`** runs several of these tools in one call and answers one line per step and the final screen. Every
   step's tool and arguments (names, types, enum values, required ones) are checked before the first step runs, so a
   bad step fails the call with nothing run and says which step; a step that fails while running stops the batch, and
@@ -233,7 +233,7 @@ x86sim --phone qa flow run login                      # a kept flow, by its name
 
 - **`flow run`** checks every step's tool and arguments first (a bad one fails the run with nothing run), runs the
   setup, then the steps in this process through the same calls as the MCP tools, until one fails. It prints each
-  step's result and time; for the failed one its error, the kind of failure (`expect`, `timeout`, `not-found`,
+  step's result and time; for the failed one its error, the kind of failure (`expect`, `timeout`, `not-found`, `rule`,
   `crash`: the setup's app has a new crash record after the step, `error`) and the screen as text then. Exit 1 on a
   failure; `--junit` writes JUnit XML, `--json` prints the report (docs/JSON.md `flow-run`).
 - **`flow shrink`** finds the fewest steps that still fail (Zeller's ddmin over the steps, `core/src/ddmin.rs`): a
@@ -250,6 +250,56 @@ x86sim --phone qa flow run login                      # a kept flow, by its name
   `record status` shows the steps so far. Snapshots and other reads are not steps.
 
 The MCP tools are `flow_run` (a `file`, or the flow inline as `flow`), `flow_shrink` and `flow_record`.
+
+#### Rules
+
+An `expect` step checks one moment. A rule holds all through a flow: it is looked at after every step, and the flow
+fails at the step that broke it (`tools/launcher/core/src/rules.rs`). Rules are `[[rules]]` in the flow's file, or in a
+file of their own that goes with many flows, Maestro's too:
+
+```sh
+x86sim --phone qa flow run checkout.toml --rules shop-rules.toml
+x86sim --phone qa flow shrink checkout.toml --rules shop-rules.toml    # the fewest steps that break the same rule
+```
+
+```toml
+[[rules]]
+name = "the total is never below zero"
+when = "heading:Cart"                        # only on a screen that shows this
+always = { target = "id:total", min = 0 }
+
+[[rules]]
+name = "no inbox before the login"
+never = "heading:Inbox"
+until = "heading:Welcome"
+
+[[rules]]
+name = "saving says so"
+after = { tap = "Save" }
+expect = { target = "Saved", timeout = 2 }
+
+[[rules]]
+name = "one charge per tap"
+at_most = 1
+of = { request = "POST /charge" }
+per = { tap = "Pay" }
+```
+
+- **A rule has one of** `always`, `never` (a condition), `expect` (a condition that comes after something) and `at_most` (a
+  number of requests). A condition is a target, or a table of `expect`'s arguments (`target`, `label`, `value`,
+  `contains`, `count`, `min`, `max`, `enabled`, ...).
+- **When it counts:** `when`, only on a screen that shows this; `after`, from then on: a step (`{ tap = "Save" }`) or a
+  condition that comes true (`"heading:Cart"`); `until`, no longer once this shows.
+- **`timeout`** (seconds) is how long a screen may take to come right: 1 for `always`, 2 for `expect`, 0 for `never`. For
+  `at_most` it is how long requests are still counted after the last step (2).
+- **`at_most`** counts the recorded requests of the flow's app from its launch on that match `of` (`net_log`'s filter), all
+  together against all the `per` steps so far. The recording is turned on for the run ([An app's network
+  traffic](#an-apps-network-traffic): `URLSession`, third-party apps).
+- **The report** says of each rule whether it held, was broken, or was never checked because nothing it speaks of came up.
+  The failure's kind is `rule` and its `tool` the rule's name.
+- **Limits:** rules look at the screen when a step is done and the app is in front, so what comes and goes within a step is
+  not seen. In a Maestro flow `after` and `per` know taps, typed text and launches. A broken rule fails the flow also
+  in an `optional` command or a `retry`.
 
 `flow run` and `flow_run` also take [Maestro flows](TESTING.md#maestro-flows) (`.yaml`, or a folder of them).
 

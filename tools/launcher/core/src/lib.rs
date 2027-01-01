@@ -174,6 +174,7 @@ mod csstore;
 pub mod recover;
 pub mod repos;
 pub mod rtdelete;
+pub mod rules;
 pub mod runtimefetch;
 pub mod rundir;
 pub mod saved;

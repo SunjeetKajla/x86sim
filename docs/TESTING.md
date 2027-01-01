@@ -140,6 +140,19 @@ expect = { target = "About", timeout = 5 }
 When a long flow fails, `flow shrink` finds the shortest one that still does.
 [Everything a flow can do](reference/AGENT-TOOLS.md#flows)
 
+**Rules** hold all through a flow, not only where a step looks:
+
+```toml
+[[rules]]
+name = "one charge per tap"
+at_most = 1
+of = { request = "POST /charge" }
+per = { tap = "Pay" }
+```
+
+Put them in the flow, or in a file for all your flows: `flow run login.toml --rules rules.toml`.
+[What a rule can say](reference/AGENT-TOOLS.md#rules)
+
 **Maestro tests** run as they are, one file or a whole folder:
 
 ```sh

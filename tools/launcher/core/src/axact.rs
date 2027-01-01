@@ -643,18 +643,20 @@ fn untitled_wheel(inst: &Instance, e: &El, want: &str, info: &Value, before: Opt
 
 /// The count a SwiftUI stepper shows in its label ("Count: 4, Increment" -> 4): its first number
 fn shown_number(e: &El) -> Option<f64> {
-    let t = format!("{} {}", e.label.as_deref().unwrap_or(""), e.value.as_deref().unwrap_or(""));
-    let mut num = String::new();
-    for c in t.chars() {
-        if c.is_ascii_digit() || (c == '.' && !num.is_empty()) || (c == '-' && num.is_empty()) {
-            num.push(c);
-        } else if !num.is_empty() && num != "-" {
-            break;
-        } else {
-            num.clear();
-        }
-    }
-    num.trim_end_matches('.').parse().ok()
+    number_in(&format!("{} {}", e.label.as_deref().unwrap_or(""), e.value.as_deref().unwrap_or("")))
+}
+
+/// The first number in a text as people write them: "-$1,205.50", "1.205,50 €", "12,5 kg", "Count: 4, Increment"
+fn number_in(t: &str) -> Option<f64> {
+    let (head, tail) = t.split_at(t.find(|c: char| c.is_ascii_digit())?);
+    let minus = |c: char| matches!(c, '-' | '\u{2212}');
+    let negative = head.trim_end_matches(|c: char| !c.is_alphanumeric() && !c.is_whitespace() && !minus(c)).ends_with(minus);
+    let num = tail.split(|c: char| !c.is_ascii_digit() && c != '.' && c != ',').next()?.trim_end_matches(['.', ',']);
+    // the last separator is the decimal one, unless it is there more than once or a comma before three digits
+    let decimal = num.rfind(['.', ',']).filter(|i| num.matches(&num[*i..=*i]).count() == 1 && !(num[*i..].starts_with(',') && num.len() - i == 4));
+    let digits = |s: &str| s.replace(['.', ','], "");
+    let n: f64 = decimal.map_or_else(|| digits(num), |i| format!("{}.{}", digits(&num[..i]), &num[i + 1..])).parse().ok()?;
+    Some(if negative { -n } else { n })
 }
 
 /// A SwiftUI Stepper to an absolute count: its UIStepper only says + or -, the count lives in the app. Steps toward
@@ -714,6 +716,11 @@ pub struct Expect {
     /// exactly this many elements match (and meet the other conditions)
     #[serde(default)]
     pub count: Option<usize>,
+    /// the first number in the value, else in the label, is at least / at most this
+    #[serde(default)]
+    pub min: Option<f64>,
+    #[serde(default)]
+    pub max: Option<f64>,
 }
 
 fn norm(s: &str) -> String {
@@ -734,12 +741,14 @@ impl Expect {
             selected: b("selected"),
             focused: b("focused"),
             count: a["count"].as_u64().map(|n| n as usize),
+            min: a["min"].as_f64(),
+            max: a["max"].as_f64(),
         }
     }
 
     /// Any condition beyond "it is there"
     pub fn conditions(&self) -> bool {
-        self.label.is_some() || self.value.is_some() || self.contains.is_some() || self.enabled.is_some() || self.selected.is_some() || self.focused.is_some() || self.count.is_some()
+        self.label.is_some() || self.value.is_some() || self.contains.is_some() || self.enabled.is_some() || self.selected.is_some() || self.focused.is_some() || self.count.is_some() || self.min.is_some() || self.max.is_some()
     }
 
     /// Why `e` does not meet the conditions (None: it does)
@@ -761,6 +770,15 @@ impl Expect {
                 return Some(format!("neither label {} nor value {} contains {}", ax::quote(l), ax::quote(v), ax::quote(x)));
             }
         }
+        if self.min.is_some() || self.max.is_some() {
+            let Some(n) = number_in(v).or_else(|| number_in(l)) else { return Some(format!("no number in label {} or value {}", ax::quote(l), ax::quote(v))) };
+            if let Some(x) = self.min.filter(|x| n < *x) {
+                return Some(format!("{n} is less than {x}"));
+            }
+            if let Some(x) = self.max.filter(|x| n > *x) {
+                return Some(format!("{n} is more than {x}"));
+            }
+        }
         for (want, have, name) in [(self.enabled, e.enabled, "enabled"), (self.selected, e.selected, "selected"), (self.focused, e.focused, "focused")] {
             if let Some(w) = want {
                 if w != have {
@@ -771,7 +789,7 @@ impl Expect {
         None
     }
 
-    fn describe(&self, target: &str) -> String {
+    pub(crate) fn describe(&self, target: &str) -> String {
         let mut v = vec![];
         if self.exists == Some(false) {
             v.push("gone".to_string());
@@ -793,6 +811,8 @@ impl Expect {
         if let Some(n) = self.count {
             v.push(format!("count {n}"));
         }
+        v.extend(self.min.map(|n| format!("min {n}")));
+        v.extend(self.max.map(|n| format!("max {n}")));
         format!("{target:?}{}", if v.is_empty() { String::new() } else { format!(" {}", v.join(", ")) })
     }
 }
@@ -847,7 +867,7 @@ fn nearest<'a>(snap: &'a Snapshot, text: &str, n: usize) -> Vec<&'a El> {
 }
 
 /// Checks the screen once: pass, and one line saying what was seen
-fn expect_once(snap: &Snapshot, target: &str, x: &Expect) -> (bool, String) {
+pub(crate) fn expect_once(snap: &Snapshot, target: &str, x: &Expect) -> (bool, String) {
     let m = expect_matches(snap, target, x);
     let meets: Vec<&El> = m.iter().filter(|e| x.miss(e).is_none()).collect();
     let line = |e: &El| e.line(snap.screen);
@@ -979,6 +999,9 @@ mod tests {
         assert_eq!(shown_number(&e), Some(-3.5));
         e.label = Some("Count, Decrement".into());
         assert_eq!(shown_number(&e), None);
+        for (t, n) in [("Total: $1,205.50", 1205.5), ("-$5.00", -5.0), ("$-5.00", -5.0), ("\u{2212}3", -3.0), ("1.205,50 \u{20ac}", 1205.5), ("12,5 kg", 12.5), ("1,000", 1000.0), ("1,000,000 points", 1e6), ("Chapter 3 - 7", 3.0)] {
+            assert_eq!(number_in(t), Some(n), "{t}");
+        }
     }
 
     #[test]

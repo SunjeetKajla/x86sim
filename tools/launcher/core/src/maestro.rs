@@ -10,6 +10,7 @@
 use crate::ax::El;
 use crate::axtree::{Node, Tree};
 use crate::flow::{self, Failure, Report, StepResult};
+use crate::rules::{self, Act, Watch};
 use crate::json::Schema;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use schemars::JsonSchema;
@@ -752,28 +753,35 @@ struct Run<'a> {
     /// what is behind a modal view counts ([`Flow::behind`])
     behind: bool,
     failure: Option<Failure>,
+    watch: Watch,
+    /// what the command being run did, for the rules
+    act: Option<Act>,
 }
 
-/// Runs a flow: its onFlowStart, its commands until one fails, its onFlowComplete in any case
-pub fn run(f: &Flow, env: &BTreeMap<String, String>, phone: &mut dyn Phone) -> Report {
+/// Runs a flow: its onFlowStart, its commands until one fails or breaks one of the `rules`, its onFlowComplete in any case
+pub fn run(f: &Flow, env: &BTreeMap<String, String>, rules: &[Value], phone: &mut dyn Phone) -> Report {
     let t0 = Instant::now();
     let mut rep = Report { flow: f.name.clone(), phone: phone.name(), ..Default::default() };
     let mut node = false;
     let ready = f.check(&mut node).and_then(|()| {
         ensure!(!node || crate::dev::which("node").is_some(), NO_NODE);
-        Ok(())
+        rules::parse(rules)
     });
-    if let Err(e) = ready {
-        rep.failure = Some(Failure { step: 0, tool: "flow".into(), kind: "invalid".into(), error: format!("{e:#}; nothing ran (every command is checked first)") });
-        return rep;
-    }
+    let rules = match ready {
+        Ok(r) => r,
+        Err(e) => {
+            rep.failure = Some(Failure { step: 0, tool: "flow".into(), kind: "invalid".into(), error: format!("{e:#}; nothing ran (every command is checked first)") });
+            return rep;
+        }
+    };
     let mut js = Js { env: std::env::vars().filter(|(k, _)| k.starts_with("MAESTRO_")).collect(), ..Default::default() };
     js.env.insert("MAESTRO_FILENAME".into(), stem(&f.path));
     js.env.extend(env.clone());
-    let mut r = Run { phone, js, steps: vec![], depth: 0, acted: Instant::now(), notify: None, behind: f.behind, failure: None };
+    let mut r = Run { phone, js, steps: vec![], depth: 0, acted: Instant::now(), notify: None, behind: f.behind, failure: None, watch: Watch::default(), act: None };
     let mut app = String::new();
     let res = r.js.define(f.config.get("env")).and_then(|()| {
         app = r.js.fill(&f.config.get("appId").map(txt).unwrap_or_default())?;
+        r.watch = Watch::start(rules, &app, r.phone)?;
         Ok(())
     });
     let mark = (!app.is_empty()).then(|| r.phone.crash_mark(&app)).flatten();
@@ -786,6 +794,13 @@ pub fn run(f: &Flow, env: &BTreeMap<String, String>, phone: &mut dyn Phone) -> R
             fail.error = format!("{app} crashed (new crash record {m}); the step: {}", fail.error);
         }
     }
+    let late = if r.failure.is_none() { r.watch.end(r.phone) } else { None };
+    if let (Some((name, what)), Some(s)) = (late, r.steps.last_mut()) {
+        let error = rules::broken(&name, &what);
+        (s.status, s.error, s.screen) = ("failed".into(), Some(error.clone()), Some(r.phone.screen()));
+        r.failure = Some(Failure { step: s.n, tool: name, kind: "rule".into(), error });
+    }
+    rep.rules = r.watch.finish(r.phone);
     rep.failure = r.failure;
     rep.steps = r.steps;
     rep.ok = rep.failure.is_none();
@@ -821,20 +836,30 @@ impl Run<'_> {
     fn step(&mut self, c: &Cmd, app: &str) -> Result<()> {
         let (at, t) = (self.steps.len(), Instant::now());
         self.steps.push(self.line(c, 0));
-        let r = self.run(c, app);
+        self.act = None;
+        let mut r = self.run(c, app);
         let ms = t.elapsed().as_millis() as u64;
+        // (the commands inside one had their own look at the rules)
+        if matches!(r, Ok(Did::It(_))) && c.body.is_none() && self.failure.is_none() {
+            if let Some((name, what)) = self.watch.step(self.act.as_ref(), self.phone) {
+                let error = rules::broken(&name, &what);
+                self.failure = Some(Failure { step: at + 1, tool: name, kind: "rule".into(), error: error.clone() });
+                self.steps[at].screen = Some(self.phone.screen());
+                r = Err(anyhow!(error));
+            }
+        }
         let some = |s: &str| Some(s.lines().next().unwrap_or("").to_string()).filter(|s| !s.is_empty());
         let (status, output, error) = match r {
             Ok(Did::It(s)) => ("passed", some(&s), None),
             Ok(Did::Skipped(s)) => ("skipped", some(&s), None),
-            Err(e) if c.args.get("optional").is_some_and(|o| truthy(&txt(o))) => {
+            Err(e) if c.args.get("optional").is_some_and(|o| truthy(&txt(o))) && !self.ruled() => {
                 self.forgive(at + 1);
                 ("warned", some(&format!("optional: {e:#}")), None)
             }
             Err(e) => ("failed", None, Some(e)),
         };
         // the innermost failed step has the screen
-        let screen = (error.is_some() && self.failure.is_none()).then(|| self.phone.screen());
+        let screen = self.steps[at].screen.take().or_else(|| (error.is_some() && self.failure.is_none()).then(|| self.phone.screen()));
         if let (Some(e), None) = (&error, &self.failure) {
             let text = format!("{e:#}");
             let kind = e.downcast_ref::<Fail>().map_or_else(|| flow::kind_of(c.name, &text), |f| f.0);
@@ -843,6 +868,11 @@ impl Run<'_> {
         let s = &mut self.steps[at];
         (s.status, s.ms, s.output, s.screen, s.error) = (status.into(), ms, output, screen, error.as_ref().map(|e| format!("{e:#}")));
         error.map_or(Ok(()), Err)
+    }
+
+    /// A rule was broken: `optional` and `retry` do not make that good
+    fn ruled(&self) -> bool {
+        self.failure.as_ref().is_some_and(|f| f.kind == "rule")
     }
 
     /// The failures from line `from` on did not fail the flow (an optional command, one tried again)
@@ -1133,7 +1163,7 @@ impl Run<'_> {
                 for k in 0.. {
                     let from = self.steps.len();
                     match self.body(c, app) {
-                        Err(_) if k < more => self.forgive(from),
+                        Err(_) if k < more && !self.ruled() => self.forgive(from),
                         r => return r.and_then(|()| done(if k > 0 { format!("passed on try {}", k + 1) } else { String::new() })),
                     }
                 }
@@ -1165,6 +1195,7 @@ impl Run<'_> {
 
     /// tapOn; `times`: 2 for a double tap, 0 for a long press
     fn tap(&mut self, a: &Args, sel: Value, wait: Duration, times: Option<u32>) -> Result<Did> {
+        self.act = sel.as_str().map(str::to_string).or_else(|| Some(txt(sel.get("text")?))).or_else(|| Some(format!("id:{}", txt(sel.get("id")?)))).map(|t| Act::new("tap", &t));
         let at = a.get("point").map(txt);
         let anywhere = sel.as_object().is_none_or(Map::is_empty);
         ensure!(!anywhere || at.is_some(), "a selector (text, id, ...) or a point");
@@ -1229,6 +1260,7 @@ impl Run<'_> {
         // as Maestro passes them: a text as UserDefaults reads it (-key value), true, false and numbers without the dash
         let args: Vec<String> = a.get("arguments").and_then(Value::as_object).into_iter().flatten().flat_map(|(k, v)| [if v.is_string() { format!("-{k}") } else { k.clone() }, txt(v)]).collect();
         self.call("app_launch", json!({"bundle_id": id, "args": args}))?;
+        self.act = Some(Act::new("app_launch", id));
         done("")
     }
 
@@ -1260,6 +1292,7 @@ impl Run<'_> {
 
     fn input(&mut self, text: &str) -> Result<Did> {
         self.call("type", json!({"text": text}))?;
+        self.act = Some(Act::new("type", text));
         done("")
     }
 
@@ -1457,11 +1490,11 @@ pub struct Suite {
 }
 
 /// Runs the flows of a [`plan`] one after another; `say` hears each report
-pub fn run_all((flows, strict): (Vec<Flow>, usize), env: &BTreeMap<String, String>, phone: &mut dyn Phone, say: &mut dyn FnMut(&Report)) -> Suite {
+pub fn run_all((flows, strict): (Vec<Flow>, usize), env: &BTreeMap<String, String>, rules: &[Value], phone: &mut dyn Phone, say: &mut dyn FnMut(&Report)) -> Suite {
     let t0 = Instant::now();
     let mut s = Suite::default();
     for (i, f) in flows.iter().enumerate() {
-        let r = run(f, env, phone);
+        let r = run(f, env, rules, phone);
         say(&r);
         let stop = !r.ok && i < strict;
         s.flows.push(r);

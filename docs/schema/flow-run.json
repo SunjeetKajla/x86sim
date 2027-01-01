@@ -7,7 +7,7 @@
           "type": "string"
         },
         "kind": {
-          "description": "expect (a check that failed), timeout (waited for something that did not come), not-found (nothing matched a\ntarget), crash (the setup's app crashed: a new crash record), setup (the setup failed), invalid (a step the\ntools do not take; nothing ran), error (anything else)",
+          "description": "expect (a check that failed), timeout (waited for something that did not come), not-found (nothing matched a\ntarget), crash (the setup's app crashed: a new crash record), rule (a rule was broken after the\nstep), setup (the setup failed), invalid (a step the tools do not take; nothing ran), error (anything else)",
           "type": "string"
         },
         "step": {
@@ -17,6 +17,7 @@
           "type": "integer"
         },
         "tool": {
+          "description": "the failing step's tool; the name of a rule that was broken",
           "type": "string"
         }
       },
@@ -25,6 +26,30 @@
         "tool",
         "kind",
         "error"
+      ],
+      "type": "object"
+    },
+    "RuleResult": {
+      "description": "How a rule came out",
+      "properties": {
+        "checked": {
+          "description": "how often it was looked at",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "description": "held, broken, or unchecked (nothing it speaks of came up: its `when` or `after` never did)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "status",
+        "checked"
       ],
       "type": "object"
     },
@@ -108,6 +133,13 @@
     },
     "phone": {
       "type": "string"
+    },
+    "rules": {
+      "description": "how each rule came out",
+      "items": {
+        "$ref": "#/$defs/RuleResult"
+      },
+      "type": "array"
     },
     "schema": {
       "const": 1,

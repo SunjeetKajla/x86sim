@@ -288,7 +288,7 @@ impl Map {
     /// A route as a flow: the app from its start, then its taps
     pub fn flow(&self, name: &str, route: &[(usize, usize)]) -> Flow {
         let steps = route.iter().map(|(s, c)| &self.screens[*s].controls[*c]).flat_map(|c| c.below.then(|| json!({"scroll_to": c.target})).into_iter().chain([json!({"tap": c.target})])).collect();
-        Flow { name: name.into(), setup: Setup { app: Some(self.app.clone()), ..Default::default() }, steps }
+        Flow { name: name.into(), setup: Setup { app: Some(self.app.clone()), ..Default::default() }, steps, ..Default::default() }
     }
 
     pub fn crashes(&self) -> Vec<(usize, usize, &str)> {
