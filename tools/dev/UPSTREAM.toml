@@ -1,8 +1,8 @@
 # What x86Sim's dev toolchain derives from, for a manual compare (no CI job watches it): upstream's commit the port
 # matches and where each upstream path lives here. Core = tools/launcher/core/src/dev; assets = tools/dev.
 repo = "https://github.com/joshuaswarren/omarchy-apple-dev"
-reviewed = "7ca15300e5e27f6b60cf9b811f9899731edac7b2"
-date = "2026-12-12"
+reviewed = "89a790edf664137602274d826816954efa1dc73f"
+date = "2027-01-01"
 license = "MIT (tools/dev/LICENSE)"
 
 [map]
@@ -15,7 +15,7 @@ license = "MIT (tools/dev/LICENSE)"
 "swiftbuild/{buildlog,pkgbuild,xctestrun}.py, swbuild-events, bin/ld, apple-tool-lines/, provisioning/" = "core xcodebuild/"
 "swiftbuild/pkgtemplate/" = "tools/dev/pkgtemplate/"
 "linux-bin/xcodebuild" = "core xcodebuild/"
-"linux-bin/xcrun, flutter/shims/xcrun, carthage/bin/xcrun, dotnet/bin/xcrun" = "core xcrun.rs"
+"linux-bin/xcrun, flutter/shims/xcrun, carthage/bin/xcrun, dotnet/bin/xcrun" = "core xcrun.rs, simctl.rs, devicectl.rs"
 "linux-bin/{xcode-select,fastlane}, fastlane/" = "core xcodebuild/helpers.rs, tools/dev/fastlane/"
 "tools/xcframework.py" = "core xcodebuild/archive.rs"
 "tools/build-project, tools/buildproject/" = "core project.rs, build/"

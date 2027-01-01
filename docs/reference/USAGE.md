@@ -91,7 +91,14 @@ keeps pointed at itself, so updates do not break it:
 
 Scripts and tools written for a Mac can keep calling `xcrun simctl`: with `~/.local/share/x86sim-dev/bin` (from
 `x86sim dev setup`) first on `PATH`, `xcrun simctl create | boot | install | launch | io | spawn | ...` acts on x86Sim's
-devices with simctl's arguments, output and exit statuses ([PARITY.md](../PARITY.md#simctl-commands)).
+devices with simctl's arguments, output and exit statuses ([PARITY.md](../PARITY.md#simctl-commands)). `xcrun devicectl`
+lists, installs, launches, signals and takes screenshots the same way, on x86Sim's devices and on real ones:
+
+```sh
+xcrun devicectl list devices
+xcrun devicectl device install app --device work MyApp.app
+xcrun devicectl device process launch --device work --terminate-existing com.example.myapp -j launch.json
+```
 
 ```sh
 x86sim update --check --json                  # AppImage only: exit 3 when a newer release is available
