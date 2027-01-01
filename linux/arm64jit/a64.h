@@ -393,7 +393,10 @@ void *gheap_thread_cache();  // Perf 16: this thread's gheap Cache (guest-code m
 bool gheap_zeroes();
 void gheap_set_default_zone(u64 z);
 constexpr int kHeapTsdSlot = 767;  // guest TSD slot holding gheap_thread_cache() (set by the native malloc handlers)
-struct StubLib { std::string install_name; int fd = -1; size_t size = 0; std::string path; };
+struct StubLib {
+    std::string install_name; int fd = -1; size_t size = 0; std::string path;
+    u64 trie_off = 0, trie_size = 0;  // its export trie, in the file
+};
 // Builds the arm64 stub dylib for one host library (exports from the cache placeholder's export trie).
 StubLib build_stub_dylib(const std::string &install_name, const std::vector<std::string> &exports);
 // addrs (optional): each export's unslid address (the cache is mapped at its fixed address), ~0 for re-exports.
@@ -461,7 +464,7 @@ void set_guest_key_destructor(u64 key, u64 guest_dtor);  // pthread keys (handle
 
 // misc
 void guest_backtrace(GuestThread &t);  // frame-pointer chain to the log (jit.cpp)
-void register_stub_symbols(const std::string &file, std::vector<std::pair<u64, std::string>> fn);  // stub dylib exports
+std::string stub_export_at(const std::string &file, u64 off);  // " (name+offset)" in a stub dylib, for crash reports
 std::string where(u64 guest_addr);  // file+offset (non-cache) or "cache"
 [[noreturn]] void die(const char *fmt, ...);
 void logf(const char *fmt, ...);

@@ -493,11 +493,6 @@ StubLib build_stub_dylib(const std::string &install, const std::vector<std::stri
     // overrides cache clients' binds). A Darling variable's size is the gap to the next exported data symbol (<= 4K);
     // values are snapshotted now (constants such as mach_task_self_, NDR_record; vm_page_size is our own 16K).
     u64 text_size = (kCodeStart + code.size() * 4 + kPage - 1) & ~(kPage - 1);
-    {  // crash reports name the export of a stub pc (where())
-        std::vector<std::pair<u64, std::string>> fn;
-        for (auto &e : entries) fn.push_back({e.value, e.name});
-        register_stub_symbols(install.substr(install.rfind('/') + 1), std::move(fn));
-    }
     std::vector<const uint8_t *> starts;
     for (auto &d : data) starts.push_back((const uint8_t *)d.src);
     std::sort(starts.begin(), starts.end());
@@ -566,6 +561,7 @@ StubLib build_stub_dylib(const std::string &install, const std::vector<std::stri
     for (size_t k = 0; k < install.size() + text_size; k++)
         g_stub_code_hash = (g_stub_code_hash ^ (k < install.size() ? (uint8_t)install[k] : f[k - install.size()])) * 0x100000001b3ull;
     StubLib lib; lib.install_name = install; lib.size = f.size();
+    lib.trie_off = le_off; lib.trie_size = trie.size();
     lib.fd = memfd_create(install.c_str() + install.rfind('/') + 1, MFD_CLOEXEC);
     if (lib.fd < 0 || pwrite(lib.fd, f.data(), f.size(), 0) != (ssize_t)f.size()) die("cannot write the stub dylib for %s", install.c_str());
     lib.path = stub_real_copy(install, f);
@@ -576,6 +572,25 @@ StubLib build_stub_dylib(const std::string &install, const std::vector<std::stri
 }
 
 u64 stub_code_hash() { return g_stub_code_hash; }
+
+// " (name+offset)" of the export at or before an offset in a stub dylib's file, for crash reports (where()). Read from the
+// dylib's export trie only then: a table of the names took every process 55 KB.
+std::string stub_export_at(const std::string &file, u64 off) {
+    for (auto &l : g_libs) {
+        if (l.install_name.compare(l.install_name.rfind('/') + 1, std::string::npos, file) != 0) continue;
+        std::vector<uint8_t> t(l.trie_size);
+        if (pread(l.fd, t.data(), t.size(), (off_t)l.trie_off) != (ssize_t)t.size()) return "";
+        std::string prefix; std::vector<std::string> names; std::vector<u64> at;
+        walk_trie(t.data(), t.data() + t.size(), t.data(), prefix, names, &at);
+        size_t best = names.size();
+        for (size_t i = 0; i < names.size(); i++)
+            if (at[i] <= off && (best == names.size() || at[i] > at[best])) best = i;
+        if (best == names.size()) return "";
+        char b[300]; snprintf(b, sizeof b, " (%s+%#lx)", names[best].c_str(), (unsigned long)(off - at[best]));
+        return b;
+    }
+    return "";
+}
 
 const char *stub_path_for_fd(int fd) {
     struct stat a, b;
