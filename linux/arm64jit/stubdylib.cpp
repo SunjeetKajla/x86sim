@@ -510,6 +510,8 @@ StubLib build_stub_dylib(const std::string &install, const std::vector<std::stri
         // counted on notifyd to hear of a new time zone, and read the zone file again for every line of its log.
         if (d.name == "__os_alloc_once_table" || d.name == "_port_obj_table" || d.name == "_bootstrap_port") dseg.insert(dseg.end(), size, 0);
         else dseg.insert(dseg.end(), (const uint8_t *)d.src, (const uint8_t *)d.src + size);
+        // These are an int each, and what follows them is other state of Darling's, the only bytes that differed between processes
+        if (d.name == "__os_xbs_chrooted" || d.name == "_port_obj_table_size") std::fill(dseg.end() - (ptrdiff_t)(size - std::min<size_t>(size, 4)), dseg.end(), 0);
     }
     u64 data_size = (dseg.size() + kPage - 1) & ~(kPage - 1);
     if (!data_size) data_size = kPage;
@@ -562,8 +564,12 @@ StubLib build_stub_dylib(const std::string &install, const std::vector<std::stri
         g_stub_code_hash = (g_stub_code_hash ^ (k < install.size() ? (uint8_t)install[k] : f[k - install.size()])) * 0x100000001b3ull;
     StubLib lib; lib.install_name = install; lib.size = f.size();
     lib.trie_off = le_off; lib.trie_size = trie.size();
-    lib.fd = memfd_create(install.c_str() + install.rfind('/') + 1, MFD_CLOEXEC);
-    if (lib.fd < 0 || pwrite(lib.fd, f.data(), f.size(), 0) != (ssize_t)f.size()) die("cannot write the stub dylib for %s", install.c_str());
+    const std::string file = install.substr(install.rfind('/') + 1);
+    lib.fd = shared_file(file, f);
+    if (lib.fd < 0) {
+        lib.fd = memfd_create(file.c_str(), MFD_CLOEXEC);
+        if (lib.fd < 0 || pwrite(lib.fd, f.data(), f.size(), 0) != (ssize_t)f.size()) die("cannot write the stub dylib for %s", install.c_str());
+    }
     lib.path = stub_real_copy(install, f);
     if (g_trace || getenv("X86SIM_A64_STATS"))
         logf("%s: %d functions (%d not in Darling), %d data", install.c_str(), nfunc, nmissing, ndata);
