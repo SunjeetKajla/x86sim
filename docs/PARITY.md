@@ -153,6 +153,7 @@ The `appinfo` to `darwinup` rows: checked against Xcode 27.2's `xcrun simctl` (i
 | `icloud_sync` | same | same as Apple's simulator without an iCloud account: BRCloudDocsErrorDomain 153 (no iCloud sign-in on x86Sim's devices) |
 | `darwinup` | same flags | close: `-n` prints what Apple's would hand darwinup; darwinup itself is Apple-internal (not on a Mac either: Apple's simctl crashes without it, exit 139), so x86Sim says so |
 | `pair`, `unpair`, `pair_activate`, `list pairs` | same names and arguments (MCP `sim_pair`, `sim_unpair`, `sim_pair_activate`, `sim_pairs`) | close: applies at a restart (done for you by the hub and MCP; `pair_set --together` is x86Sim's own) |
+| `xcrun devicectl` (drives simulators too since Xcode 27) | x86Sim's `xcrun devicectl` (core `dev/devicectl.rs`): `list devices`, `device install app`, `uninstall app`, `process launch / terminate / signal`, `info details / apps / processes`, `capture screenshot`, with Apple's texts, `-j` JSON and exit statuses; x86Sim's devices as `simulated`, real ones on USB or Wi-Fi as `physical` through pymobiledevice3, those with `copy from / to` and crash logs | close: the other commands are refused, no `capabilities` in a device's record, `--filter` and `--columns` are not taken; the real-device side has not run against a device yet |
 | (none) | `locale`, `timezone`, `fidelity`, `logs BUNDLEID`, `biometric`, `shake`, `rotate`, `gamepad`, `button`, `crown` | better: Simulator.app menu items as commands |
 
 ## Web platform

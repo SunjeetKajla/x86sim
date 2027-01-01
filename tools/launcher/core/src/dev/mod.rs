@@ -64,6 +64,7 @@ pub mod tools;
 pub mod xcbuild;
 pub mod xcodebuild;
 pub mod xcproj;
+pub mod devicectl;
 pub mod simctl;
 pub mod xcrun;
 pub mod xcstrings;

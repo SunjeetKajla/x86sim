@@ -1,5 +1,5 @@
 //! xcrun on Linux: SDK paths and versions from the Darwin SDK bundle, Xcode's tools mapped to the toolchain's (clang
-//! with an Apple target, LLVM's binutils, the SDK's ld64.lld), `simctl` on x86Sim's devices (simctl.rs), `xcresulttool`
+//! with an Apple target, LLVM's binutils, the SDK's ld64.lld), `simctl` and `devicectl` on x86Sim's devices (simctl.rs, devicectl.rs), `xcresulttool`
 //! Apple's own (x86sim xcresulttool). What it answers depends on whose PATH dir it is found in, as the fork's xcruns
 //! did (the tests below list each one's answers):
 //!
@@ -39,6 +39,8 @@ enum Do {
     Tool(&'static str, Vec<String>),
     /// simctl on x86Sim's devices (dev::simctl)
     Simctl(Vec<String>),
+    /// devicectl on them and on real devices (dev::devicectl)
+    Devicectl(Vec<String>),
     /// Carthage's `simctl list`: one simulator per simulator SDK
     SdkSimulators,
 }
@@ -168,6 +170,7 @@ fn exec_do(d: Do) -> Result<i32> {
             (t.run)(a.into_iter().map(OsString::from).collect())
         }
         // (its errors as they are: simctl's have no `xcrun:` before them)
+        Do::Devicectl(a) => super::devicectl::run(&a),
         Do::Simctl(a) => Ok(crate::exit::report(super::simctl::run(&a))),
         Do::SdkSimulators => sdk_simulators(),
     }
@@ -201,6 +204,9 @@ pub fn run_libtool(argv: Vec<OsString>) -> Result<i32> {
 fn general(args: &[String], l: &dyn Look) -> Do {
     if args.first().is_some_and(|a| a == "simctl") {
         return Do::Simctl(args[1..].to_vec());
+    }
+    if args.first().is_some_and(|a| a == "devicectl") {
+        return Do::Devicectl(args[1..].to_vec());
     }
     let bundle = l.bundle();
     let path_of = |sdk: &str| sdk_path(&bundle, super::platform::of_sdk(sdk).map_or("iPhoneOS", |p| p.dir));
@@ -661,6 +667,7 @@ mod tests {
     #[test]
     fn general_rows() {
         let g = |a: &str| general(&v(a), &Fake);
+        assert_eq!(g("devicectl list devices"), Do::Devicectl(v("list devices")));
         assert_eq!(g("simctl list -j"), Do::Simctl(v("list -j")));
         assert_eq!(g("--version"), out("xcrun version 71."));
         assert_eq!(g("--sdk iphonesimulator --show-sdk-path"), out(SIM));
