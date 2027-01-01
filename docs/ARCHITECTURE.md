@@ -152,7 +152,9 @@ once a process is quiet, its clean file-backed pages (AOT image, the image's ind
 (`X86SIM_A64_FILETRIM`), and a process that never goes quiet (visionOS's 60 fps compositor) is trimmed at most once a
 minute after its file RSS grew. An idle process that wakes regularly maps the same pages again each time, so trims that
 follow each other closely back off, up to a minute apart; a burst (64 MB: a launch) is trimmed at once. Pages of the AOT image stay shared between processes: image code is never linked to
-code a process translated itself (such a link made the image page private).
+code a process translated itself (such a link made the image page private). The data of Darling's libraries, the loaders and
+libarm64jit ends up the same in every process, as nothing is randomized: once set up, a process maps one copy of it over its own
+where the bytes are equal (`samepages.cpp`, `X86SIM_A64_SAME_PAGES=0`: not), 0.7 MB each.
 
 ### Pre-translation (tools/launcher x86sim aot)
 
