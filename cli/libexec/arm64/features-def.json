@@ -236,6 +236,9 @@
                 "com.apple.safetyalertsd"],
      "when": "boot"}
   ],
+  "keep": {
+    "xros": {"com.apple.mobileassetd": "the room around you is a downloaded asset: without it the Home View's icons hang in black"}
+  },
   "presets": {
     "full": {},
     "lean": {"wallpaper": false, "spotlight": false, "siri": false, "wallet": false, "widgets": false, "homekit": false, "gamecenter": false, "marketplace": false,

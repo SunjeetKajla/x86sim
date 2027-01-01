@@ -535,7 +535,12 @@ pub struct Features {
 }
 
 pub fn features(dev: &Path) -> Features {
-    let defs = &crate::features::defs().features;
+    features_on(dev, crate::devctl::platform(dev))
+}
+
+fn features_on(dev: &Path, platform: &str) -> Features {
+    let all_defs = crate::features::defs();
+    let defs = &all_defs.features;
     let prof = crate::features::load(dev);
     let mut on: std::collections::HashMap<&str, bool> = defs.iter().map(|f| (f.id.as_str(), prof.enabled(&f.id))).collect();
     // RAM 15: with the wallpaper off SpringBoard shows the poster's saved snapshot (RuntimeSnapshot-<hardware id>-home),
@@ -552,7 +557,7 @@ pub fn features(dev: &Path) -> Features {
     let is = |f: &crate::features::Feature| on[f.id.as_str()];
     let all = |on_: bool, pick: fn(&crate::features::Feature) -> &Vec<String>| -> Vec<String> { defs.iter().filter(|f| is(f) == on_).flat_map(|f| pick(f).iter().cloned()).collect() };
     let keep = all(true, |f| &f.jobs);
-    let mut drop: Vec<String> = all(false, |f| &f.jobs).into_iter().filter(|j| !keep.contains(j)).collect();
+    let mut drop: Vec<String> = all(false, |f| &f.jobs).into_iter().filter(|j| !keep.contains(j) && !all_defs.keeps(platform, j)).collect();
     drop.sort();
     drop.dedup();
     Features {
@@ -672,6 +677,9 @@ mod tests {
                   "com.apple.generativeexperiencesd"] {
             assert!(!f.drop.contains(&j.to_string()), "{j}");
         }
+        // a Vision Pro's room needs mobileassetd, with both features that list it off
+        let xr = features_on(&dev, "xros").drop;
+        assert!(!xr.contains(&"com.apple.mobileassetd".into()) && xr.contains(&"com.apple.accessibility.axassetsd".into()));
         crate::features::set(&dev, "homekit", true).unwrap();
         assert!(!features(&dev).drop.iter().any(|j| j == "com.apple.rapportd"), "homekit on must keep rapportd");
         crate::features::apply_preset(&dev, "lean").unwrap();
