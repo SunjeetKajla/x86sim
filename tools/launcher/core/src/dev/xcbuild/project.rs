@@ -10,6 +10,9 @@ use std::sync::LazyLock;
 
 static EMPTY: LazyLock<Dictionary> = LazyLock::new(Dictionary::new);
 
+/// Phases Xcode acts as if a target had: no files of their own
+static IMPLIED: LazyLock<[Dictionary; 3]> = LazyLock::new(|| ["PBXSourcesBuildPhase", "PBXResourcesBuildPhase", "PBXFrameworksBuildPhase"].map(|isa| [("isa".to_string(), Value::from(isa))].into_iter().collect()));
+
 /// A string field ("" when missing)
 pub fn s<'a>(o: &'a Dictionary, k: &str) -> &'a str {
     pbxproj::str(o, k).unwrap_or("")
@@ -167,6 +170,8 @@ pub struct Target {
     pub kind: Kind,
     pub deps: Vec<usize>,
     pub s: Settings,
+    /// its files in synchronized folders, read when a phase first asks
+    pub synced: std::cell::OnceCell<super::synced::Synced>,
     /// set when its build lines are made: the .swiftmodule it emits, its product
     pub swiftmodule: Option<String>,
     pub product_path: Option<String>,
@@ -217,6 +222,7 @@ impl Workspace {
                     kind: Kind::of(s(t, "productType"), s(t, "isa")),
                     deps: vec![],
                     s: Settings::default(),
+                    synced: Default::default(),
                     swiftmodule: None,
                     product_path: None,
                 });
@@ -231,10 +237,35 @@ impl Workspace {
         self.projects[t.proj].obj(&t.id)
     }
 
-    /// A target's build phases, in order
+    /// A target's build phases in the order Xcode runs them, with those it implies: Sources and Resources for a target
+    /// with a synchronized folder, Frameworks (the link) for one with sources (Expo's extension targets have Sources
+    /// and Resources only). It compiles before it links whatever the order (@bacons/apple-targets lists Frameworks first)
     pub fn phases(&self, t: usize) -> Vec<&Dictionary> {
         let p = &self.projects[self.targets[t].proj];
-        ids(self.obj(t), "buildPhases").map(|id| p.obj(id)).collect()
+        let target = self.obj(t);
+        let [sources, resources, frameworks] = &*IMPLIED;
+        let mut v: Vec<&Dictionary> = ids(target, "buildPhases").map(|id| p.obj(id)).collect();
+        let at = |v: &[&Dictionary], ph: &Dictionary| v.iter().position(|x| s(x, "isa") == s(ph, "isa"));
+        if ids(target, "fileSystemSynchronizedGroups").next().is_some() {
+            for ph in [sources, resources] {
+                if at(&v, ph).is_none() {
+                    v.push(ph);
+                }
+            }
+        }
+        let Some(last) = v.iter().rposition(|x| s(x, "isa") == s(sources, "isa")) else { return v };
+        match at(&v, frameworks) {
+            None => v.insert(at(&v, sources).unwrap_or(last) + 1, frameworks),
+            Some(i) if i < last => {
+                let (link, mut rest): (Vec<_>, Vec<_>) = v.into_iter().partition(|x| s(x, "isa") == s(frameworks, "isa"));
+                let after = last + 1 - link.len();
+                let after = rest.iter().rposition(|x| s(x, "isa") == s(sources, "isa")).map_or(after, |i| i + 1);
+                rest.splice(after..after, link);
+                v = rest;
+            }
+            _ => {}
+        }
+        v
     }
 
     /// The first target named NAME

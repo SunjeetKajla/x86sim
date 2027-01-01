@@ -10,22 +10,21 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// The team prefix of a build with no DEVELOPMENT_TEAM
-const NO_TEAM: &str = "SIMULATOR";
+pub const NO_TEAM: &str = "SIMULATOR";
+
+/// V with F applied to every string in it
+pub fn map_strings(v: &Value, f: &dyn Fn(&str) -> String) -> Value {
+    match v {
+        Value::String(s) => Value::String(f(s)),
+        Value::Array(a) => Value::Array(a.iter().map(|x| map_strings(x, f)).collect()),
+        Value::Dictionary(d) => Value::Dictionary(d.iter().map(|(k, x)| (k.clone(), map_strings(x, f))).collect()),
+        v => v.clone(),
+    }
+}
 
 /// $(VAR) / ${VAR} of VARS filled in every string of V
 fn resolve(v: &Value, vars: &[(&str, &str)]) -> Value {
-    match v {
-        Value::String(s) => {
-            let mut s = s.clone();
-            for (k, x) in vars {
-                s = s.replace(&format!("$({k})"), x).replace(&format!("${{{k}}}"), x);
-            }
-            Value::String(s)
-        }
-        Value::Array(a) => Value::Array(a.iter().map(|x| resolve(x, vars)).collect()),
-        Value::Dictionary(d) => Value::Dictionary(d.iter().map(|(k, x)| (k.clone(), resolve(x, vars))).collect()),
-        v => v.clone(),
-    }
+    map_strings(v, &|s| vars.iter().fold(s.to_string(), |s, (k, x)| s.replace(&format!("$({k})"), x).replace(&format!("${{{k}}}"), x)))
 }
 
 /// A bundle's simulated entitlements: PROJECT's (an entitlements plist) resolved, and its application-identifier
@@ -84,9 +83,54 @@ pub fn sign(app: &Path, project: &HashMap<String, PathBuf>, team: Option<&str>) 
     r
 }
 
+/// Signs the executables of a device build's app and extensions ad hoc with their entitlements (PROJECT as in `sign`),
+/// as Xcode does with no identity: what signs the app for real and installs it (xtool) reads there which capabilities
+/// and app groups to register. Only the executables: that signer seals the bundles. One without entitlements is signed
+/// too, with none, so it doesn't keep those an earlier build left in it.
+pub fn sign_device(app: &Path, project: &HashMap<String, PathBuf>) -> Result<()> {
+    let rc = match crate::dev::ship::sign::rcodesign() {
+        Ok(rc) => rc,
+        Err(e) => {
+            if !project.is_empty() {
+                eprintln!("xcbuild: warning: the app carries no entitlements, so an installer cannot register its capabilities: {e:#}");
+            }
+            return Ok(());
+        }
+    };
+    let none = crate::dev::tempdir(&std::env::temp_dir(), "x86sim-sign")?;
+    let empty = none.0.join("none.xcent");
+    plist::to_file_xml(&empty, &plist::Dictionary::new())?;
+    for (i, b) in bundles(app).into_iter().enumerate() {
+        let info: plist::Dictionary = plist::from_file(b.join("Info.plist")).with_context(|| format!("{}/Info.plist", b.display()))?;
+        let Some(exe) = info.get("CFBundleExecutable").and_then(Value::as_string).filter(|e| b.join(e).is_file()) else { continue };
+        let ents = project.get(if i == 0 { "" } else { exe }).unwrap_or(&empty);
+        let o = std::process::Command::new(&rc).args(["sign", "--entitlements-xml-file"]).arg(ents).arg(b.join(exe)).output().context("running rcodesign")?;
+        anyhow::ensure!(o.status.success(), "rcodesign sign {exe}: {}", String::from_utf8_lossy(&o.stderr).trim());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// a device build's executables carry their entitlements, and lose them when the project drops them
+    #[test]
+    fn device_entitlements() {
+        let Some(rc) = crate::dev::which("rcodesign") else { return eprintln!("skipped: no rcodesign") };
+        let t = crate::dev::tempdir(&std::env::temp_dir(), "x86sim-sign-device").unwrap();
+        let app = t.0.join("Demo.app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/arm64/bench.sim"), app.join("Demo")).unwrap();
+        plist::to_file_xml(app.join("Info.plist"), &plist::Dictionary::from_iter([("CFBundleExecutable", "Demo")])).unwrap();
+        let ents = t.0.join("Demo.xcent");
+        plist::to_file_xml(&ents, &plist::Dictionary::from_iter([("com.apple.security.application-groups", Value::Array(vec!["group.demo".into()]))])).unwrap();
+        let has = || String::from_utf8_lossy(&std::process::Command::new(&rc).arg("print-signature-info").arg(app.join("Demo")).output().unwrap().stdout).contains("group.demo");
+        sign_device(&app, &[(String::new(), ents)].into_iter().collect()).unwrap();
+        assert!(has());
+        sign_device(&app, &HashMap::new()).unwrap();
+        assert!(!has());
+    }
 
     #[test]
     fn simulated_entitlements() {

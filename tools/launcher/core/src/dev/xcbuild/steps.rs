@@ -425,7 +425,8 @@ fn resources(files: &[(String, String, String)], dst: &str, sdk: &str, platform_
         mkdirs(&out_dir)?;
         let (stem, ext) = path::splitext(name);
         match ext {
-            ".xcassets" => catalogs.push(p.clone()),
+            // (an Icon Composer icon is compiled with the catalogs, as in Xcode)
+            ".xcassets" | ".icon" => catalogs.push(p.clone()),
             ".storyboard" | ".xib" => {
                 let ib = bindir.join("ibtool");
                 let common = ["--target-device", "iphone", "--target-device", "ipad", "--minimum-deployment-target", min];
