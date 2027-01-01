@@ -7,6 +7,8 @@
 //! - What could change or destroy something is left alone ([`DENY`], switches, fields, the system's own alerts), and
 //!   the map says why. Fields that [`Limits::inputs`] has a text for are filled in; the map never holds the text.
 //! - Rules ([`crate::rules`]) are looked at after every tap; a broken one is noted with its way and the walk goes on.
+//! - Several devices share one walk ([`walk`]): each works on a copy of the map and puts what it found into the shared one
+//!   after every tap, where a control is taken by one device at a time.
 //! - A screen nothing leads out of (no control, no back button, no swipe) is a dead end.
 //! - A crash is an edge of the map as any other: the shortest way to it is a flow file ([`Map::flow`]), which
 //!   `x86sim flow run` repeats and `flow shrink` cuts down.
@@ -23,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// Words of a control's label that keep it from being tapped (whole words, any case)
@@ -155,10 +158,12 @@ pub trait App: Eyes {
     fn leave(&mut self, n: usize) -> Option<(&'static str, Snapshot)>;
     /// The app's newest crash record
     fn crash(&mut self) -> Option<String>;
+    /// An error when its device is gone: what failed on it says nothing of the app then
+    fn here(&self) -> Result<()>;
 }
 
 /// An app on a device; the agent tools are the binary's
-pub struct Device<'a>(pub &'a Instance, pub &'a str, pub &'a mut dyn FnMut(&str, &Value) -> Result<String>);
+pub struct Device<'a>(pub &'a Instance, pub &'a str, pub &'a mut (dyn FnMut(&str, &Value) -> Result<String> + Send));
 
 impl AsRef<Instance> for Device<'_> {
     fn as_ref(&self) -> &Instance {
@@ -227,6 +232,11 @@ impl App for Device<'_> {
         let (name, from, to) = *[("swipe from the left edge", (1.0, h * 0.5), (w * 0.9, h * 0.5)), ("pull down", (w * 0.5, h * 0.15), (w * 0.5, h * 0.95))].get(n)?;
         let s = ax::swipe(self.0, from, to, 250, After::Full).ok()?.screen?;
         Some((name, self.mine(s)))
+    }
+
+    fn here(&self) -> Result<()> {
+        anyhow::ensure!(crate::devlife::running(&self.0.dir), "{} stopped", self.0.name);
+        Ok(())
     }
 
     fn crash(&mut self) -> Option<String> {
@@ -385,6 +395,46 @@ impl Map {
     /// The screen most like one with the heading `t` and the keys `k`
     fn like(&self, t: &str, k: &BTreeSet<String>) -> Option<usize> {
         self.screens.iter().enumerate().filter_map(|(i, x)| Some((i, x.likeness(t, k)?))).max_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
+    }
+
+    /// What another copy of this map, made when it had `base` screens, has found since: its new screens (one that is
+    /// here by now is that one), what came of controls, ways back and broken rules. Answers where its screens are here
+    fn take_in(&mut self, from: &Map, base: usize) -> Vec<usize> {
+        let at: Vec<usize> = from.screens.iter().enumerate().map(|(i, s)| {
+            if i < base {
+                return i;
+            }
+            self.like(&s.heading(), &s.keys).unwrap_or_else(|| {
+                let id = format!("s{}", self.screens.len() + 1);
+                self.screens.push(Screen { id, controls: s.controls.iter().map(|c| Control { result: if matches!(c.result, Outcome::Filled | Outcome::Skipped(_)) { c.result.clone() } else { Outcome::Todo }, ..c.clone() }).collect(), back: None, ..s.clone() });
+                self.screens.len() - 1
+            })
+        }).collect();
+        let ids: HashMap<&str, String> = from.screens.iter().zip(&at).map(|(s, i)| (s.id.as_str(), self.screens[*i].id.clone())).collect();
+        let here = |o: &Outcome| match o {
+            Outcome::Screen(id) => Outcome::Screen(ids.get(id.as_str()).unwrap_or(id).clone()),
+            o => o.clone(),
+        };
+        for (s, i) in from.screens.iter().zip(&at) {
+            let to = &mut self.screens[*i];
+            to.dead_end |= s.dead_end;
+            let led = |b: &Option<Control>| b.as_ref().is_some_and(|b| b.result != Outcome::Todo);
+            if let Some(b) = s.back.as_ref().filter(|_| to.back.is_none() || (led(&s.back) && !led(&to.back))) {
+                to.back = Some(Control { result: here(&b.result), ..b.clone() });
+            }
+            for c in s.controls.iter().filter(|c| c.result != Outcome::Todo) {
+                if let Some(t) = to.controls.iter_mut().find(|t| t.target == c.target && t.result == Outcome::Todo) {
+                    t.result = here(&c.result);
+                }
+            }
+        }
+        for b in &from.broken {
+            let b = Broken { screen: b.screen.as_ref().map(|s| ids.get(s.as_str()).unwrap_or(s).clone()), ..b.clone() };
+            if !self.broken.iter().any(|x| (&x.rule, &x.screen, &x.control) == (&b.rule, &b.screen, &b.control)) {
+                self.broken.push(b);
+            }
+        }
+        at
     }
 
     fn index(&self, id: &str) -> Option<usize> {
@@ -582,9 +632,22 @@ impl Map {
     }
 }
 
-struct Walk<'a> {
+/// What the devices of a walk share
+struct Shared<'a> {
     map: &'a mut Map,
-    app: &'a mut dyn App,
+    /// the control (of a screen) each device is at
+    taken: Vec<Option<(usize, usize)>>,
+    save: &'a mut (dyn FnMut(&Map) -> Result<()> + Send),
+    say: &'a mut (dyn FnMut(&str) + Send),
+}
+
+struct Walk<'a> {
+    /// this device's copy of the map, as it was when it had `base` screens and what the device found since
+    map: Map,
+    base: usize,
+    /// which device
+    me: usize,
+    app: &'a mut (dyn App + Send),
     lim: &'a Limits,
     /// the control that leads back from the screen that is up now
     back: Option<Control>,
@@ -596,6 +659,7 @@ struct Walk<'a> {
 impl Walk<'_> {
     /// The app from its start
     fn start(&mut self) -> Result<Snapshot> {
+        self.app.here()?;
         let s = self.app.start()?;
         self.watch.restart();
         self.rules(None, None, "");
@@ -760,41 +824,119 @@ impl Walk<'_> {
     }
 }
 
-/// Walks the app until everything within the limits was tried. `save` gets the map after every tap; `say` a line of
-/// what came of it. Answers how each of the `rules` came out.
-pub fn walk(map: &mut Map, app: &mut dyn App, lim: &Limits, rules: &[Value], save: &mut dyn FnMut(&Map) -> Result<()>, say: &mut dyn FnMut(&str)) -> Result<Vec<RuleResult>> {
-    let watch = Watch::start(rules::parse(rules)?, &map.app, app)?;
-    let mut w = Walk { map, app, lim, back: None, watch, swipes: false };
-    let r = w.all(save, say);
-    let rules = w.watch.finish(w.app);
-    r.map(|()| rules)
+/// Walks the app until everything within the limits was tried, on all the devices of `apps` at once. `save` gets the map
+/// after every tap; `say` a line of what came of it. Answers how each of the `rules` came out.
+pub fn walk(map: &mut Map, apps: Vec<&mut (dyn App + Send)>, lim: &Limits, rules: &[Value], save: &mut (dyn FnMut(&Map) -> Result<()> + Send), say: &mut (dyn FnMut(&str) + Send)) -> Result<Vec<RuleResult>> {
+    let rules = rules::parse(rules)?;
+    let (start, taken) = (map.clone(), vec![None; apps.len()]);
+    let shared = Mutex::new(Shared { map, taken, save, say });
+    let one = |(me, app): (usize, &mut (dyn App + Send))| -> Result<Vec<RuleResult>> {
+        let watch = Watch::start(rules.clone(), &start.app, app)?;
+        let mut w = Walk { map: start.clone(), base: start.screens.len(), me, app, lim, back: None, watch, swipes: false };
+        let r = w.all(&shared);
+        // (a control it did not finish is another device's)
+        lock(&shared).taken[me] = None;
+        let held = w.watch.finish(w.app);
+        r.map(|()| held)
+    };
+    let ended: Vec<Result<Vec<RuleResult>>> = std::thread::scope(|s| {
+        let all: Vec<_> = apps.into_iter().enumerate().map(|a| s.spawn(|| one(a))).collect();
+        all.into_iter().map(|t| t.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the walk stopped")))).collect()
+    });
+    // one device's trouble is the walk's only when no other went on
+    let (good, bad): (Vec<_>, Vec<_>) = ended.into_iter().partition(Result::is_ok);
+    for e in bad {
+        let e = e.unwrap_err();
+        anyhow::ensure!(!good.is_empty(), e);
+        (lock(&shared).say)(&format!("a device left the walk: {e:#}"));
+    }
+    Ok(rules::together(good.into_iter().flatten().collect()))
+}
+
+fn lock<'a, 'b>(s: &'a Mutex<Shared<'b>>) -> MutexGuard<'a, Shared<'b>> {
+    s.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Shared<'_> {
+    /// The next control to try: what no screen has tried comes first (a sidebar or tab bar is on every page), and
+    /// screens where no other device is. Taken for device `me`
+    fn next(&mut self, me: usize, lim: &Limits) -> Option<(usize, usize)> {
+        if self.map.screens.len() >= lim.screens {
+            return None;
+        }
+        let tried: BTreeSet<_> = self.map.screens.iter().flat_map(|s| &s.controls).filter(|c| matches!(c.result, Outcome::Screen(_))).map(|c| &c.target).collect();
+        let free = |s: usize, c: usize| !self.taken.contains(&Some((s, c)));
+        let all = self.map.screens.iter().enumerate().filter(|(_, s)| s.depth < lim.depth);
+        let all = all.flat_map(|(i, s)| s.controls.iter().enumerate().filter(move |(_, c)| c.result == Outcome::Todo).map(move |(k, c)| (i, k, c)));
+        let busy = |s: usize| self.taken.iter().flatten().any(|t| t.0 == s);
+        let next = all.filter(|(s, k, _)| free(*s, *k)).min_by_key(|(s, k, c)| (tried.contains(&c.target), busy(*s), *s, *k)).map(|(s, k, _)| (s, k));
+        self.taken[me] = next;
+        next
+    }
 }
 
 impl Walk<'_> {
-    fn all(&mut self, save: &mut dyn FnMut(&Map) -> Result<()>, say: &mut dyn FnMut(&str)) -> Result<()> {
+    /// Puts what this device found into the shared map, and goes on from that. Answers where screen `at` is there
+    fn share(&mut self, shared: &Mutex<Shared>, at: Option<usize>) -> Result<Option<usize>> {
+        let mut s = lock(shared);
+        let told = s.map.broken.len();
+        let to = s.map.take_in(&self.map, self.base);
+        if let Some((on, c)) = s.taken[self.me].take() {
+            let (screen, c) = (&s.map.screens[on], &s.map.screens[on].controls[c]);
+            let led = match &c.result {
+                Outcome::Screen(id) => s.map.index(id).map_or(String::new(), |i| format!("{id} \"{}\"", s.map.screens[i].title)),
+                r => serde_json::to_string(r)?,
+            };
+            let line = format!("{} \"{}\"  {} -> {led}", screen.id, screen.title, c.target);
+            (s.say)(&line);
+        }
+        let broken: Vec<String> = s.map.broken[told..].iter().map(|b| format!("  rule {:?} is broken: {}", b.rule, b.what.lines().next().unwrap_or(""))).collect();
+        broken.iter().for_each(|b| (s.say)(b));
+        let s = &mut *s;
+        (s.save)(s.map)?;
+        (self.map, self.base) = (s.map.clone(), s.map.screens.len());
+        Ok(at.map(|i| to[i]))
+    }
+
+    fn all(&mut self, shared: &Mutex<Shared>) -> Result<()> {
         let (lim, w) = (self.lim, self);
         let end = Instant::now() + lim.time;
-        let mut told = w.map.broken.len();
         let first = w.start()?;
-        let mut at = w.arrive(first, 0, "start")?;
+        let at = w.arrive(first, 0, "start")?;
         anyhow::ensure!(at.is_some(), "{} is not in front after its launch", w.map.app);
-        save(w.map)?;
-        while w.map.screens.len() < lim.screens && Instant::now() < end {
-            // what no screen has tried comes first: a sidebar or tab bar is on every page
-            let tried: BTreeSet<_> = w.map.screens.iter().flat_map(|s| &s.controls).filter(|c| matches!(c.result, Outcome::Screen(_))).map(|c| &c.target).collect();
-            let todo = |s: &Screen, new| s.controls.iter().position(|c| c.result == Outcome::Todo && !(new && tried.contains(&c.target)));
-            let next = |new| w.map.screens.iter().enumerate().filter(|(_, s)| s.depth < lim.depth).find_map(|(i, s)| Some((i, todo(s, new)?)));
-            let Some((s, c)) = next(true).or_else(|| next(false)) else { break };
-            if !w.go(at.take(), s)? {
-                for c in w.map.screens[s].controls.iter_mut().filter(|c| c.result == Outcome::Todo) {
-                    c.result = Outcome::Failed("its screen did not come up again".into());
+        let mut at = w.share(shared, at)?;
+        while Instant::now() < end {
+            let (next, others) = {
+                let mut s = lock(shared);
+                (s.next(w.me, lim), s.taken.iter().any(Option::is_some))
+            };
+            let Some((s, c)) = next else {
+                if !others {
+                    break;
                 }
-                save(w.map)?;
+                // another device may still find something
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            };
+            w.share_in(shared);
+            if !w.go(at.take(), s)? {
+                lock(shared).taken[w.me] = None;
+                w.share(shared, None)?;
+                let mut all = lock(shared);
+                let taken = all.taken.clone();
+                for (k, c) in all.map.screens[s].controls.iter_mut().enumerate() {
+                    if c.result == Outcome::Todo && !taken.contains(&Some((s, k))) {
+                        c.result = Outcome::Failed("its screen did not come up again".into());
+                    }
+                }
                 continue;
             }
             let ctl = w.map.screens[s].controls[c].clone();
             let mark = w.app.crash();
             let r = w.tap(s, &ctl);
+            if r.is_err() {
+                w.app.here()?;
+            }
             let crash = w.app.crash().filter(|c| mark.as_ref() != Some(c));
             let result = match (crash, r) {
                 (Some(c), _) => Outcome::Crash(c),
@@ -805,32 +947,31 @@ impl Walk<'_> {
                     at.map_or(Outcome::App(front), |i| Outcome::Screen(w.map.screens[i].id.clone()))
                 }
             };
-            let to = match &result {
-                Outcome::Screen(id) => w.map.index(id).map_or(String::new(), |i| format!("{id} \"{}\"", w.map.screens[i].title)),
-                r => serde_json::to_string(r)?,
-            };
-            say(&format!("{} \"{}\"  {} -> {to}", w.map.screens[s].id, w.map.screens[s].title, ctl.target));
             // a switch goes back to where it was
             if ctl.target.starts_with("switch:") && at == Some(s) {
                 let _ = w.tap(s, &ctl);
             }
             w.map.screens[s].controls[c].result = result;
-            for b in &w.map.broken[told..] {
-                say(&format!("  rule {:?} is broken: {}", b.rule, b.what.lines().next().unwrap_or("")));
-            }
-            told = w.map.broken.len();
-            save(w.map)?;
+            at = w.share(shared, at)?;
         }
-        for s in 0..w.map.screens.len() {
+        // what is left is little: the first device does it
+        for s in 0..if w.me == 0 { w.map.screens.len() } else { 0 } {
+            w.share_in(shared);
             if w.swipes && w.closed(s) && Instant::now() < end {
                 at = w.leave(at, s)?;
                 if w.map.screens[s].dead_end {
-                    say(&format!("{} \"{}\"  is a dead end: nothing leads out of it", w.map.screens[s].id, w.map.screens[s].title));
+                    (lock(shared).say)(&format!("{} \"{}\"  is a dead end: nothing leads out of it", w.map.screens[s].id, w.map.screens[s].title));
                 }
-                save(w.map)?;
+                at = w.share(shared, at)?;
             }
         }
         Ok(())
+    }
+
+    /// The map as the other devices have it by now
+    fn share_in(&mut self, shared: &Mutex<Shared>) {
+        let s = lock(shared);
+        (self.map, self.base) = (s.map.clone(), s.map.screens.len());
     }
 }
 
@@ -844,6 +985,9 @@ mod tests {
         at: usize,
         taps: Vec<String>,
         crashes: usize,
+        slow: bool,
+        /// it stops after this many taps
+        dies: Option<usize>,
     }
 
     impl Fake {
@@ -861,6 +1005,8 @@ mod tests {
                 at: 0,
                 taps: vec![],
                 crashes: 0,
+                slow: false,
+                dies: None,
             }
         }
 
@@ -889,7 +1035,9 @@ mod tests {
             Ok(self.screen())
         }
         fn tap(&mut self, c: &Control) -> Result<Snapshot> {
+            self.here()?;
             self.taps.push(c.target.clone());
+            std::thread::sleep(Duration::from_millis(if self.slow { 3 } else { 0 }));
             let to = self.screens[self.at].1.iter().find(|x| format!("{}:{}", x.0, x.1.trim_end_matches('*')) == c.target).context("not there")?.2;
             if to == "crash" {
                 self.crashes += 1;
@@ -923,13 +1071,17 @@ mod tests {
             }
             Some((["edge", "pull down"].get(n)?, self.screen()))
         }
+        fn here(&self) -> Result<()> {
+            anyhow::ensure!(self.dies.is_none_or(|n| self.taps.len() < n), "the phone stopped");
+            Ok(())
+        }
         fn crash(&mut self) -> Option<String> {
             (self.crashes > 0).then(|| format!("crash-{}", self.crashes))
         }
     }
 
     fn walked(map: &mut Map, app: &mut Fake, lim: &Limits) {
-        walk(map, app, lim, &[], &mut |_| Ok(()), &mut |_| {}).unwrap();
+        walk(map, vec![app], lim, &[], &mut |_| Ok(()), &mut |_| {}).unwrap();
     }
 
     fn result(m: &Map, screen: &str, target: &str) -> Outcome {
@@ -964,7 +1116,7 @@ mod tests {
         app.screens[0].1.extend([("button", "Trap", "Trap"), ("button", "Sheet", "Sheet")]);
         app.screens.extend([("Trap", vec![]), ("Sheet", vec![])]);
         let rules = [json!({"name": "no trap", "never": "heading:Trap"}), json!({"name": "no story", "never": "heading:Story"}), json!({"name": "no gold", "never": "heading:Gold"})];
-        let r = walk(&mut m, &mut app, &Limits::default(), &rules, &mut |_| Ok(()), &mut |_| {}).unwrap();
+        let r = walk(&mut m, vec![&mut app], &Limits::default(), &rules, &mut |_| Ok(()), &mut |_| {}).unwrap();
         assert_eq!(r.iter().map(|r| r.status.as_str()).collect::<Vec<_>>(), ["broken", "broken", "held"]);
         // each where it showed first, and the walk went on
         assert_eq!(m.broken.iter().map(|b| (b.rule.as_str(), b.control.as_deref().unwrap())).collect::<Vec<_>>(), [("no trap", "button:Trap"), ("no story", "button:Story 1")]);
@@ -1002,11 +1154,33 @@ mod tests {
     fn disturbs_each_new_screen() {
         let (mut m, mut app) = (Map { app: "com.fake".into(), ..Default::default() }, Fake::new());
         let (lim, rule) = (Limits { disturb: Kind::list("leave,memory").unwrap(), ..Default::default() }, json!({"name": "stories", "when": "heading:News", "always": "button:Story 1", "timeout": 0}));
-        walk(&mut m, &mut app, &lim, &[rule], &mut |_| Ok(()), &mut |_| {}).unwrap();
+        walk(&mut m, vec![&mut app], &lim, &[rule], &mut |_| Ok(()), &mut |_| {}).unwrap();
         let [during, b] = &m.broken[..] else { panic!("{:?}", m.broken) };
         assert!(during.rule == "stories" && during.screen == b.screen && during.what.ends_with("(during leave)"), "{during:?}");
         assert_eq!((b.rule.as_str(), b.what.as_str()), ("undisturbed by leave", "lost: button \"Story 1\", button \"Story 2\""));
         assert_eq!(m.flow("x", &m.route("undisturbed by leave").unwrap(), &[]).unwrap().steps, [json!({"tap": "button:News"})]);
+    }
+
+    #[test]
+    fn several_devices_make_one_map() {
+        let new = || Map { app: "com.fake".into(), ..Default::default() };
+        let (mut one, mut many) = (new(), new());
+        walked(&mut one, &mut Fake::new(), &Limits::default());
+        let mut apps = [Fake::new(), Fake::new(), Fake::new()];
+        for a in &mut apps {
+            a.slow = true;
+        }
+        // one leaves on the way: the others do what it did not finish
+        apps[1].dies = Some(2);
+        let rule = json!({"name": "no story", "never": "heading:Story"});
+        let mut left = 0;
+        let r = walk(&mut many, apps.iter_mut().map(|a| a as &mut (dyn App + Send)).collect(), &Limits::default(), &[rule], &mut |_| Ok(()), &mut |l| left += usize::from(l.contains("left the walk: the phone stopped"))).unwrap();
+        assert_eq!(left, 1);
+        assert_eq!((one.diff(&many), many.diff(&one)), (vec![], vec![]), "{}", many.text());
+        assert!(many.finished() && many.screens.len() == 5 && many.screens.iter().enumerate().all(|(i, s)| s.id == format!("s{}", i + 1)));
+        assert_eq!(apps.iter().map(|a| a.crashes).sum::<usize>(), 1, "a control is one device's");
+        assert!(apps.iter().filter(|a| !a.taps.is_empty()).count() > 1);
+        assert_eq!((r.len(), r[0].status.as_str()), (1, "broken"));
     }
 
     #[test]

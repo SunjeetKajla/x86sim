@@ -38,8 +38,8 @@ pub struct Reply {
 pub struct Plan {
     pub runs: usize,
     pub seed: u64,
-    /// only the run of this number
-    pub only: Option<usize>,
+    /// only the runs of these numbers
+    pub only: Option<Vec<usize>>,
     /// some replies fail instead
     pub fail: bool,
 }
@@ -100,6 +100,17 @@ fn requests(lines: &[String]) -> Vec<Reply> {
 }
 
 impl Plan {
+    /// The numbers of the runs to make
+    fn numbers(&self) -> Vec<usize> {
+        self.only.clone().unwrap_or_else(|| (1..=self.runs).collect())
+    }
+
+    /// The same runs dealt to `k` devices
+    pub fn deal(&self, k: usize) -> Vec<Plan> {
+        let all = self.numbers();
+        (0..k.min(all.len())).map(|i| Plan { only: Some(all.iter().skip(i).step_by(k).copied().collect()), ..self.clone() }).collect()
+    }
+
     /// What each request meets in run `n`
     fn replies(&self, n: usize, of: &[Reply]) -> Vec<Reply> {
         let mut x = self.seed ^ (n as u64).wrapping_mul(0x2545_f491_4f6c_dd1d);
@@ -147,7 +158,7 @@ fn all<P: Phone + ?Sized>(app: &str, plan: &Plan, phone: &mut P, run: &dyn Fn(&m
     ensure!(!of.is_empty(), "vary-replies: the app made no request that could be recorded (URLSession, third-party apps)");
     say(&format!("the plain run passes ({:.1} s); {} request(s) to vary, seed {}", first.ms as f64 / 1000.0, of.len(), plan.seed));
     let mut known: Vec<crate::flow::Failure> = vec![];
-    for n in plan.only.map_or(1..=plan.runs, |n| n..=n) {
+    for n in plan.numbers() {
         let replies = plan.replies(n, &of);
         phone.vary(&replies)?;
         let r = run(phone);
@@ -180,6 +191,18 @@ impl VariedRun {
 }
 
 impl Varied {
+    /// The reports of several devices, each with some of the runs, as one
+    pub fn together(all: Vec<Varied>) -> Varied {
+        let mut out = Varied { ok: all.iter().all(|v| v.ok), ms: all.iter().map(|v| v.ms).max().unwrap_or(0), failure: all.iter().find_map(|v| v.failure.clone()), ..Default::default() };
+        for v in all {
+            out.phone += &format!("{}{}", if out.phone.is_empty() { "" } else { ", " }, v.phone);
+            (out.flow, out.seed) = (v.flow, v.seed);
+            out.runs.extend(v.runs);
+        }
+        out.runs.sort_by_key(|r| r.n);
+        out
+    }
+
     /// The last lines for people
     pub fn summary(&self) -> String {
         let n = |s: &str| self.runs.iter().filter(|r| r.status == s).count();
@@ -288,8 +311,17 @@ mod tests {
         assert_eq!((bad[0].again, bad.iter().filter(|r| r.again.is_some()).count()), (Some((10, 10)), 1));
         assert!(p.bank.is_empty() && !p.capture, "as it was before");
         // that run alone is the same again
-        let (w, _) = of(Plan { runs: 20, seed: 7, only: Some(bad[0].n), ..Default::default() }, vec![rule]);
+        let (w, _) = of(Plan { runs: 20, seed: 7, only: Some(vec![bad[0].n]), ..Default::default() }, vec![rule]);
         assert_eq!(w.runs, [bad[0].clone()]);
+    }
+
+    #[test]
+    fn dealt_runs_are_the_same_runs() {
+        let plan = Plan { runs: 7, seed: 3, ..Default::default() };
+        let all = of(plan.clone(), vec![]).0;
+        let dealt = plan.deal(3);
+        assert_eq!(dealt.iter().map(|p| p.only.clone().unwrap()).collect::<Vec<_>>(), [vec![1, 4, 7], vec![2, 5], vec![3, 6]]);
+        assert_eq!(Varied::together(dealt.into_iter().map(|p| of(p, vec![]).0).collect()).runs, all.runs);
     }
 
     #[test]

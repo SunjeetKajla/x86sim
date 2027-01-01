@@ -38,3 +38,31 @@ pub fn flag_all(args: &mut Vec<String>, name: &str) -> bool {
     args.retain(|a| a != name);
     args.len() != n
 }
+
+/// Several devices at once: `--shards N` [`--shard-pool POOL`] or `--shard-on PHONE`..., and the app for them (`--install`)
+pub struct Shards {
+    n: Option<usize>,
+    on: Vec<String>,
+    pool: String,
+    install: Option<String>,
+}
+
+impl Shards {
+    /// None: the command line asks for one device
+    pub fn of(a: &mut Vec<String>) -> anyhow::Result<Option<Shards>> {
+        let n = need(a, "--shards")?.map(|n| n.parse().map_err(|_| x86sim_core::exit::fail(2, format!("--shards: a number, not {n:?}")))).transpose()?;
+        let mut on = vec![];
+        while let Some(p) = need(a, "--shard-on")? {
+            on.push(p);
+        }
+        let (pool, install) = (need(a, "--shard-pool")?.unwrap_or_else(|| "pool".into()), need(a, "--install")?);
+        Ok((n.is_some() || !on.is_empty()).then_some(Shards { n, on, pool, install }))
+    }
+
+    /// The devices, with the app on them
+    pub fn take(&self, what: &str, app: &str) -> anyhow::Result<x86sim_core::xctest::shard::Lease> {
+        let l = x86sim_core::xctest::shard::Lease::take(what, &self.on, self.n, &self.pool)?;
+        l.install(app, self.install.as_deref().map(std::path::Path::new))?;
+        Ok(l)
+    }
+}

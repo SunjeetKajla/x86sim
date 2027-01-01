@@ -381,6 +381,20 @@ impl Watch {
     }
 }
 
+/// The same rules' results from several devices as one's
+pub fn together(all: Vec<Vec<RuleResult>>) -> Vec<RuleResult> {
+    let mut all = all.into_iter();
+    let mut out = all.next().unwrap_or_default();
+    for (a, b) in all.flat_map(|v| v.into_iter().enumerate().collect::<Vec<_>>()) {
+        let to = &mut out[a];
+        to.checked += b.checked;
+        if b.status == "broken" || to.status == "unchecked" {
+            to.status = b.status;
+        }
+    }
+    out
+}
+
 /// A broken rule as a step's error
 pub fn broken(name: &str, what: &str) -> String {
     format!("rule {name:?} is broken: {what}")

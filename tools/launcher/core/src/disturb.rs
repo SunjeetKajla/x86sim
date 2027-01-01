@@ -327,6 +327,20 @@ impl Disturbance {
 }
 
 impl Disturbed {
+    /// The reports of several devices, each with some of the kinds, as one
+    pub fn together(all: Vec<Disturbed>, order: &[Kind]) -> Disturbed {
+        let mut out = Disturbed { ok: all.iter().all(|d| d.ok), ms: all.iter().map(|d| d.ms).max().unwrap_or(0), failure: all.iter().find_map(|d| d.failure.clone()), ..Default::default() };
+        let own: BTreeSet<String> = all.iter().flat_map(|d| d.changes_by_itself.clone()).collect();
+        out.changes_by_itself = own.into_iter().collect();
+        for d in all {
+            out.phone += &format!("{}{}", if out.phone.is_empty() { "" } else { ", " }, d.phone);
+            out.flow = d.flow;
+            out.disturbances.extend(d.disturbances);
+        }
+        out.disturbances.sort_by_key(|d| order.iter().position(|k| k.name() == d.kind));
+        out
+    }
+
     /// The last line for people
     pub fn summary(&self) -> String {
         let bad = self.disturbances.iter().filter(|d| !d.ok).count();
