@@ -347,6 +347,11 @@ There is one cache per rendering mode, because ikernel patches the shared cache'
   from it the same way (`--jit-blocks`). An iPhone 14's first boot: 7.3 GB at the peak instead of 13.7, half the CPU, its
   home screen 7 s later (the image takes 15 s). To make a list: use a device of that firmware for some boots and apps, then
   `ikernel --jit-list <scratch>/retail-jc-<firmware>-gpu/<newest>.bin OUT`.
+- **dyld is in the image too.** Every program starts in the dyld from disk, at 0x104000000, which hands over to the one in
+  the shared cache and is unmapped some milliseconds later. Each process translated its 2000 blocks for itself. It needs no
+  list: the image's builder walks its text, from the entry and the start of each function (32,000 blocks, 6 MB of the
+  image). ikernel keeps that text in one file a boot (`.ikernel-shm/dyld-text`), and mapping it there again drops nothing;
+  any other code that lands there does.
 - **Old files go:** at each boot, other keys' files that no boot loaded for a day.
 - **What is never saved:** blocks with host calls (dynarmic's rule), so ikernel's random PACGA key is never in the
   image.
@@ -460,10 +465,22 @@ What each does:
   hash touches every page of it even in a small daemon. And the holes on launchd's heap are filled before its first
   fork, as each process's own blocks went into them and so copied pages that all only read.
 
+- **What each process kept or made again** (ikernel, 2027-01-01): 1,142 MB after 80 s instead of 1,545 (119 and 115
+  processes, one start each). To find such waste, hash every private page of the phone and look for those that are zero or
+  the same in many processes.
+  - An exec drops the old program's translations at once (`drop_old_program`). Unlinked one by one, as changed mappings are,
+    each block was written to, and every process had 1 MB of launchd's and xpcproxy's dead code of its own. The table of
+    entry points (`lfmap`) is then a small new one.
+  - A workqueue thread without work for 5 s ends, as on a device. 1578 of 2684 threads waited for good, each with its
+    stacks and translator state.
+  - The first process makes what each made for itself later: the image's fallbacks and libgcc's sorted frame table.
+  - Tables that a fork's child starts over are written to only where they were used, and the caches of paths lie close
+    together.
+  - Huge pages only where they are asked for (the image). A host that gives them always (Arch, CachyOS) backed a stack's few
+    KB with 2 MB. Needs Linux 6.18.
+
 Not changed:
 
-- **The translator's tables** `lfmap` and `slmap`. They are already sized to each process's own blocks and zero-filled, so
-  untouched pages cost nothing.
 - **gpu-host's glibc heap**: 58-70 MB at 10 min, 126-194 MB after use. It is Mesa's and the driver's, and gpu-host
   trims it only after a heavy pipeline compile (reims-vgpu `heap_trim.rs`). Trimming it when the GPU goes idle too
   would need a change to the GPU sources.
@@ -475,6 +492,7 @@ Switches, all for ikernel (the boot passes the environment on):
 - `IDROID_IDLE_NAP=0`: nothing after the first quiet tick. `IDROID_STACK_TRIM=0`: threads keep their stacks.
   `IDROID_HEAP_SEAL=0`: the holes on launchd's heap stay. `IDROID_JIT_FD_ENTRIES`: the fast dispatch table's entries (a power
   of two, 16384).
+- `IDROID_WORKER_IDLE` (s, 5): when a workqueue thread without work ends. 0: never.
 - `IDROID_IDLE_LOG=1`: log each drop (`jit: NAME pid N idle: dropped its own translations (K KB of code)`), each drop
   put off, and each helper's start. A helper that cannot start is always logged.
 
