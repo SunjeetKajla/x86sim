@@ -994,9 +994,10 @@ impl<'c> Runner<'c> {
                         continue; // XCTest's os_log copy of the allowance line (Xcode's console has it once)
                     }
                     // a thrown error: XCTest finds no location in-process here; Xcode's console has the throw's file:line
-                    if let Some(m) = parser::R_UNLOCATED.captures(&s) {
+                    let (before, own) = parser::unglued(&s);
+                    if let Some(m) = parser::R_UNLOCATED.captures(own) {
                         if let Some(loc) = locate(&m[1], &m[2], false) {
-                            let new = format!("{}:{}: error: -[{} {}] : {}", loc.0, loc.1, &m[1], &m[2], &m[3]);
+                            let new = format!("{before}{}:{}: error: -[{} {}] : {}", loc.0, loc.1, &m[1], &m[2], &m[3]);
                             parser.rewrites.insert(s.clone(), new.clone());
                             s = new;
                         }
@@ -1008,7 +1009,7 @@ impl<'c> Runner<'c> {
                             s = new;
                         }
                     }
-                    if let (Some(m), Some(k), None) = (parser::R_ALLOWANCE.captures(&s), kill, &parser.hung) {
+                    if let (Some(m), Some(k), None) = (parser::R_ALLOWANCE.captures(parser::unglued(&s).1), kill, &parser.hung) {
                         // past its execution time allowance: Xcode ends the test process (after a spindump) and relaunches
                         parser.hung = Some(m[3].to_string());
                         k();

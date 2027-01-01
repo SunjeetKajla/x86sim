@@ -34,6 +34,18 @@ re!(R_LAUNCH, r"^\s+t = +\S+ +Launch (\S+)$");
 re!(R_ST_RUN_START, r"^\S+ Test run started\.\s*$");
 re!(R_ST_RUN_END, r"^\S+ Test run with \d+ tests?\b.* (?:passed|failed)\b");
 
+/// A console line in two: what the test wrote before it without a newline ("" for most lines), and XCTest's own line, which
+/// goes on right behind it (both go to the same stream)
+pub fn unglued(l: &str) -> (&str, &str) {
+    let own = |x: &str| {
+        // (a whole line: a case line quoted inside another message is not one)
+        let whole = |r: &Regex| r.find(x).is_some_and(|m| m.end() == x.len());
+        whole(&R_CASE_START) || whole(&R_CASE_END) || R_SUITE.is_match(x) || R_ALLOWANCE.is_match(x) || R_UNLOCATED.is_match(x)
+    };
+    let at = ["Test Case '-[", "Test Suite '", "<unknown>:0: error: -["].iter().filter_map(|w| l.rfind(w)).max();
+    l.split_at(at.filter(|&k| own(&l[k..])).unwrap_or(0))
+}
+
 /// What a line meant for the runner (UI tests' screen recording, failure captures)
 #[derive(Debug, PartialEq)]
 pub enum Ev {
@@ -82,6 +94,10 @@ impl Parser {
 
     /// Feeds one line; true when it is one of XCTest's own (shown by default)
     pub fn line(&mut self, l: &str) -> bool {
+        let (before, l) = unglued(l);
+        if !before.is_empty() {
+            self.line(before);
+        }
         if let Some(m) = R_CASE_START.captures(l) {
             let k = self.test(&m[1], &m[2]);
             self.seen.entry((m[1].into(), m[2].into())).or_insert_with(crate::now);
@@ -331,7 +347,10 @@ impl Parser {
             if e["error"].is_object() {
                 f.error = Some(ErrorInfo { domain: e["error"]["domain"].as_str().unwrap_or("").into(), code: e["error"]["code"].as_i64().unwrap_or(0), user_info: Default::default() });
             }
-            if f.file.is_none() {
+            // (the console's file may have the test's own output before it)
+            if ef.is_some() {
+                f.file = ef;
+            } else if f.file.as_ref().is_none_or(|x| !x.starts_with('/')) {
                 if let Some((a, b)) = throw_location(&frames, products, sym) {
                     (f.file, f.line) = (Some(a), Some(b));
                 }
@@ -1207,6 +1226,31 @@ mod tests {
         assert_eq!(got, vec![("positive(x:)", "failed", vec![("GammaTests.swift".to_string(), 7)]), ("labelled(x:)", "passed", vec![])]);
     }
 
+    /// output without a newline before XCTest's own lines (#1170): they count, as on Apple's simulator
+    #[test]
+    fn output_without_a_newline() {
+        let mut p = Parser::default();
+        feed(
+            &mut p,
+            &[
+                "early Test Suite 'All tests' started at 2026-12-31 10:00:00.000.",
+                "setUp Test Case '-[M.C a]' started.",
+                "unrecognised property keyTest Case '-[M.C a]' passed (2.749 seconds).",
+                "Test Case '-[M.C b]' started.",
+                "/p/C.swift:3: error: -[M.C b] : XCTAssertTrue failed",
+                "more Test Case '-[M.C b]' failed (0.010 seconds).",
+                "tearDown Test Suite 'All tests' failed at 2026-12-31 10:00:01.000.",
+            ],
+        );
+        assert!(p.done);
+        assert_eq!(p.tests.iter().map(|t| (t.name.as_str(), t.result.as_str(), t.duration)).collect::<Vec<_>>(), [("a", "passed", Some(2.749)), ("b", "failed", Some(0.01))]);
+        assert_eq!(p.tests[1].failures[0].message, "XCTAssertTrue failed\nmore ");
+        assert_eq!(unglued("log <unknown>:0: error: -[M.C b] : failed: caught error: \"x\"").0, "log ");
+        // a quoted line is the test's own output
+        let quoted = "got \"Test Case '-[M.C b]' passed (1.000 seconds).\"";
+        assert_eq!(unglued(quoted), ("", quoted));
+    }
+
     /// row 19: repetitions as Xcode 27.2's verdicts
     #[test]
     fn repetitions() {
@@ -1242,6 +1286,34 @@ mod tests {
         fn demangle(&self, _: &[String]) -> HashMap<String, String> {
             HashMap::new()
         }
+    }
+
+    /// a failure's file without the output before it: the recorded issue's, a thrown error's from its call stack
+    #[test]
+    fn locations_without_the_output_before_them() {
+        struct Line8;
+        impl Sym for Line8 {
+            fn symbolize(&self, _: &Path, o: &[i64]) -> Vec<Option<super::super::symbols::Loc>> {
+                vec![Some(("/p/C.swift".into(), 8, "t".into())); o.len()]
+            }
+            fn names(&self, p: &Path, o: &[i64]) -> Vec<Option<String>> {
+                No.names(p, o)
+            }
+            fn demangle(&self, n: &[String]) -> HashMap<String, String> {
+                No.demangle(n)
+            }
+        }
+        let d = std::env::temp_dir().join(format!("xct-glued-{}", std::process::id()));
+        let bin = d.join("M.xctest/M");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, "").unwrap();
+        let rec = |message: &str, file: Option<&str>, line: i64| serde_json::json!({"test": "-[C a]", "message": message, "file": file, "line": line, "frames": [[super::super::dv(&bin), 16, 16]]}).to_string() + "\n";
+        std::fs::write(d.join("i.jsonl"), rec("failed - x", Some("/p/C.swift"), 7) + &rec("failed: caught error: \"e\"", None, 0)).unwrap();
+        let mut p = Parser::default();
+        feed(&mut p, &["log /p/C.swift:7: error: -[M.C a] : failed - x", "log /p/C.swift:8: error: -[M.C a] : failed: caught error: \"e\""]);
+        p.issue_stacks(&d.join("i.jsonl"), None, None, &Line8);
+        assert_eq!(p.tests[0].failures.iter().map(|f| (f.file.as_deref(), f.line)).collect::<Vec<_>>(), [(Some("/p/C.swift"), Some(7)), (Some("/p/C.swift"), Some(8))]);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A Swift Testing test's results from its events, one a second: "test" / "/test" (started / ended), and for a case

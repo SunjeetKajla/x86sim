@@ -293,7 +293,7 @@ fn root_suite_name(t: &Target) -> &'static str {
     let starts = ["All tests", "Selected tests"].map(|n| (n, format!("Test Suite '{n}' started")));
     for l in t.log.iter().chain(&t.logs) {
         for ln in read_text(Path::new(l)).unwrap_or_default().lines() {
-            if let Some((n, _)) = starts.iter().find(|(_, p)| ln.starts_with(p.as_str())) {
+            if let Some((n, _)) = starts.iter().find(|(_, p)| super::parser::unglued(ln).1.starts_with(p.as_str())) {
                 return n;
             }
         }

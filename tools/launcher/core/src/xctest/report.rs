@@ -2,7 +2,7 @@
 //! bundle, "Failing tests:" as it names them, ** TEST [EXECUTE ]SUCCEEDED / FAILED **, on stdout or stderr as it puts
 //! them); -enumerate-tests' listing (text or NSJSONSerialization's JSON); junit.xml.
 use super::model::*;
-use super::parser::{R_CASE_END, R_SUITE};
+use super::parser::{unglued, R_CASE_END, R_SUITE};
 use std::io::Write;
 use std::sync::{LazyLock, Mutex};
 
@@ -47,6 +47,7 @@ impl Console {
 /// an XCTest line as xcodebuild prints it when it tests on several destinations ("Test suite 'X' started on '<where>'",
 /// "Test case 'C.t()' passed on '<where>' (0.117 seconds)"); a parallel worker's: the class suites only
 pub fn multi_line(s: &str, place: &str, parallel: bool) -> Option<String> {
+    let (_, s) = unglued(s);
     if let Some(m) = R_SUITE.captures(s).filter(|m| &m[2] == "started") {
         if parallel && (&m[1] == "Selected tests" || &m[1] == "All tests" || m[1].ends_with(".xctest")) {
             return None;

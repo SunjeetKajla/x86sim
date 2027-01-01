@@ -4,6 +4,7 @@
 //! skip as messages); Swift Testing's suites beside XCTest's. Also the diagnostics' scheduling logs and session log names.
 use super::bundle::{o, vb, vd, vi, vs, vso, vt, vto, Val};
 use super::model::*;
+use super::parser::unglued;
 use super::short_class;
 use super::writer::{issue_url, py, read_text, skip_locations, text_doc, text_location, uid, Writer, RUN_NAME};
 use anyhow::Result;
@@ -191,7 +192,7 @@ pub fn log_tree(text: &str, tests: &[Test], start: f64, skips: &std::collections
     let mut i = 0;
     while i < lines.len() {
         let ln = lines[i];
-        let bl = bare(ln);
+        let bl = unglued(bare(ln)).1; // (the sections' text keeps what the test wrote before it, as Xcode's)
         for n in stack.iter_mut() {
             n.output += ln;
         }
@@ -517,16 +518,16 @@ impl Writer<'_> {
         for (k, log) in t.logs.iter().enumerate() {
             let text = Self::output_of(Some(log), &t.rewrites());
             let mut ls: Vec<String> = lines_keep(&text).into_iter().map(String::from).collect();
-            if k + 1 < t.logs.len() && !console && !ls.iter().any(|x| ALLOWANCE_LINE.is_match(x)) {
-                if let Some(last) = ls.iter().rposition(|x| CASE_STARTED.is_match(bare(x))) {
+            if k + 1 < t.logs.len() && !console && !ls.iter().any(|x| ALLOWANCE_LINE.is_match(unglued(x).1)) {
+                if let Some(last) = ls.iter().rposition(|x| CASE_STARTED.is_match(unglued(bare(x)).1)) {
                     ls.truncate(last + 1);
                 }
             }
             if k > 0 && console {
-                let first = ls.iter().position(|x| SUITE_STARTED.is_match(x)).unwrap_or(ls.len());
+                let first = ls.iter().position(|x| SUITE_STARTED.is_match(unglued(x).1)).unwrap_or(ls.len());
                 ls.splice(first..first, ["\n".to_string(), format!("{RESTART_NOTE}\n"), "\n".to_string()]);
             } else if k > 0 {
-                if let Some(last) = ls.iter().rposition(|x| SUITE_STARTED.is_match(x)) {
+                if let Some(last) = ls.iter().rposition(|x| SUITE_STARTED.is_match(unglued(x).1)) {
                     ls.drain(..=last);
                 }
             }
@@ -1137,6 +1138,13 @@ mod tests {
         assert_eq!(c.children[0].summary, "Test Case '-[M.C a]' failed (0.010 seconds).\n");
         assert_eq!(c.children[0].messages[0].kind, "test failure");
         assert!(c.children[1].messages[0].bare_location);
+        // (output without a newline before XCTest's lines: in the sections' text and summary, as Xcode 27.3 has it)
+        let out = "Test Suite 'C' started at 2026-12-31 10:00:00.000.\nsetUp Test Case '-[M.C a]' started.\nno newline hereTest Case '-[M.C a]' passed (0.002 seconds).\ntearDown Test Suite 'C' passed at 2026-12-31 10:00:00.003.\n\t Executed 1 test, with 0 failures (0 unexpected) in 0.002 (0.003) seconds\n";
+        let tree = log_tree(out, &[Test::new("M.C", "a")], 0.0, &Default::default());
+        assert!(tree[0].output == out && tree[0].summary.starts_with("tearDown Test Suite 'C' passed"));
+        let c = &tree[0].children[0];
+        assert!(c.output.starts_with("setUp Test Case "));
+        assert_eq!(c.summary, "no newline hereTest Case '-[M.C a]' passed (0.002 seconds).\n");
         assert_eq!(worker_output("a\n✔ Test run with 2 tests in 1 suite passed after 0.1 seconds.\nb"), "a\n");
     }
 }
