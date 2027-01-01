@@ -170,7 +170,15 @@ x86sim --phone work walk com.example.myapp
 ```
 
 It prints the command that writes the shortest way to the crash as a flow. With `--rules rules.toml` it also checks your
-[rules](reference/AGENT-TOOLS.md#rules) after every tap, and it reports pages nobody can leave.
+[rules](reference/AGENT-TOOLS.md#rules) after every tap, and it reports pages nobody can leave. `--inputs` gets it past a
+login.
+
+What it found becomes your first tests, and shows what the next build changed:
+
+```sh
+x86sim walk tests com.example.myapp.map.json -o flows     # a flow per screen
+x86sim walk diff old.map.json new.map.json
+```
 [Walking an app](reference/AGENT-TOOLS.md#walking-an-app)
 
 ## Differences from Xcode

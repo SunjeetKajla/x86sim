@@ -1060,7 +1060,7 @@ An app's screens and the ways between them (`x86sim walk --json`, the map file)
 | `result` | Outcome | always |  |
 | `target` | string | always | what `x86sim tap` takes: `button:General`, or `id:...` for one without a label |
 
-`Outcome`: "todo" or object or object or object or object or object
+`Outcome`: "todo" or object or object or "filled" or object or object or object
 
 `Screen`
 

@@ -9,9 +9,11 @@ use x86sim_core::walk::{self, Device, Limits, Map};
 use x86sim_core::{instance, json};
 
 const USAGE: &str = "usage: x86sim [--phone NAME] walk BUNDLEID [-o MAP.json] [--screens N] [--depth N] [--controls N] [--minutes N]
-                                      [--deny WORD]... [--allow WORD]... [--rules FILE]... [--json]
+                                      [--deny WORD]... [--allow WORD]... [--rules FILE]... [--inputs FILE] [--switches] [--json]
        x86sim walk show MAP.json [--mermaid]
-       x86sim walk route MAP.json NAME [--rules FILE]... [-o FLOW.toml]
+       x86sim walk route MAP.json NAME [--rules FILE]... [--inputs FILE] [-o FLOW.toml]
+       x86sim walk tests MAP.json -o FOLDER [--rules FILE]... [--inputs FILE]
+       x86sim walk diff OLD.json NEW.json
   Goes through an app by itself, breadth first: taps every control of every screen once and writes the map of what
   leads where (default BUNDLEID.map.json). Given a map that is there, it goes on from it. It stops after --screens
   (default 50), --depth taps from the first screen (4), --controls per screen (40) and --minutes (10).
@@ -19,8 +21,13 @@ const USAGE: &str = "usage: x86sim [--phone NAME] walk BUNDLEID [-o MAP.json] [-
   Buy or Sign Out (English; --deny adds one, --allow takes one off the list). Use a device whose data you can lose.
   --rules: what must hold after every tap (a flow's rules); a broken one is noted and the walk goes on. A screen that
   nothing leads out of is reported as a dead end.
+  --inputs: a TOML or JSON table of what to type into which field (by its label, * for any other), so that the walk
+  gets past forms; the map does not hold the texts, a flow written with --inputs does. --switches: tap those too, and
+  back again.
   show: the map as text, or a Mermaid flowchart. route: the shortest way to a screen (its title or id), a control
   (its label) or where a rule was broken (its name), as a flow (x86sim flow run repeats it, flow shrink cuts it down).
+  tests: a flow per screen that goes there and checks that it is up. diff: what is gone (-), new (+) or leads elsewhere
+  (~) in another build's map; exit 1 when something is.
   Exit 1 when the app crashed or broke a rule.";
 
 pub fn run(pick: impl Fn() -> Result<instance::Instance>, mut a: Vec<String>) -> Result<()> {
@@ -49,6 +56,10 @@ pub fn run(pick: impl Fn() -> Result<instance::Instance>, mut a: Vec<String>) ->
     while let Some(w) = need(&mut a, "--allow")? {
         lim.allow.push(w);
     }
+    if let Some(f) = need(&mut a, "--inputs")? {
+        lim.inputs = walk::inputs(Path::new(&f))?;
+    }
+    lim.switches = flag(&mut a, "--switches");
     let mut rules = vec![];
     while let Some(f) = need(&mut a, "--rules")? {
         rules.extend(x86sim_core::rules::load(Path::new(&f))?);
@@ -60,14 +71,35 @@ pub fn run(pick: impl Fn() -> Result<instance::Instance>, mut a: Vec<String>) ->
         }
         ["route", file, ref name @ ..] if !name.is_empty() => {
             let (m, name) = (Map::load(Path::new(file))?, name.join(" "));
-            let mut flow = m.flow(&name, &m.route(&name)?);
+            let mut flow = m.flow(&name, &m.route(&name)?, &lim.inputs)?;
             flow.rules = rules;
             match out {
                 Some(o) => flow.write(&o)?,
                 None => print!("{}", flow.text(true)?),
             }
         }
-        [app] if !app.starts_with('-') && app != "show" && app != "route" => {
+        ["tests", file] => {
+            let (m, dir) = (Map::load(Path::new(file))?, out.context("-o FOLDER: where the flows go")?);
+            std::fs::create_dir_all(&dir)?;
+            let tests = m.tests(&lim.inputs)?;
+            let n = tests.len();
+            for (id, mut flow) in tests {
+                flow.rules = rules.clone();
+                flow.write(&dir.join(format!("{id}-{}.toml", x86sim_core::devlife::slug(&flow.name))))?;
+            }
+            println!("{n} flow(s) in {}, for {} screen(s)", dir.display(), m.screens.len());
+        }
+        ["diff", old, new] => {
+            let (old, new) = (Map::load(Path::new(old))?, Map::load(Path::new(new))?);
+            let d = old.diff(&new);
+            d.iter().for_each(|l| println!("{l}"));
+            if !new.finished() && d.iter().any(|l| l.starts_with('-')) {
+                eprintln!("the new map is not finished: what is gone may only not have been reached");
+            }
+            ensure!(d.is_empty(), "{} difference(s)", d.len());
+            println!("no differences");
+        }
+        [app] if !app.starts_with('-') && !["show", "route", "tests", "diff"].contains(&app) => {
             let file = out.unwrap_or_else(|| format!("{app}.map.json").into());
             let mut m = if file.exists() { Map::load(&file)? } else { Map { app: app.into(), ..Default::default() } };
             ensure!(m.app == app, "{} is the map of {} (-o: another file)", file.display(), m.app);

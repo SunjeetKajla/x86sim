@@ -314,14 +314,34 @@ x86sim walk show com.example.app.map.json [--mermaid]      # the map as text, or
 x86sim walk route com.example.app.map.json "Export as PDF" -o export.toml
 x86sim --phone qa flow run export.toml                     # goes there again
 x86sim --phone qa walk com.example.app --rules rules.toml  # also checks what must hold after every tap
+x86sim --phone qa walk com.example.app --inputs in.toml    # fills in forms on the way
+x86sim walk tests com.example.app.map.json -o flows        # a test per screen
+x86sim walk diff old.map.json new.map.json                 # what changed between two builds
 ```
 
 - **What it does.** Breadth first from the app's first screen: it scrolls each new screen to its end to list the
   controls, then taps each one once; one that another screen has too (a sidebar, a tab bar) after all the others. What
   comes up is a screen it knows or a new one. Rows that open the same kind of page (`Note 1`, `Note 2`) lead to one
-  screen, because digits don't count and most of the two pages is the same. It goes on by a control that leads there,
+  screen, because numbers don't count and most of the two pages is the same. It goes on by a control that leads there,
   by the back button, or by starting the app again.
-- **What it leaves alone.** Switches, sliders, text fields, web pages, a system alert's answers other than a refusal
+- **Forms.** `--inputs FILE` is a table of what to type into which field, by the field's label (or `id:...` for one
+  without a label); `"*"` is for any other:
+
+  ```toml
+  Email = "ann@example.com"
+  Password = "secret"
+  ```
+
+  Before the walk taps a control of a screen with such fields, other than the way back, it fills them in. The map never
+  holds the texts. A flow that goes through a form does, so `walk route` and `walk tests` ask for `--inputs` then, and
+  such a flow with a real password does not belong in a repository.
+- **Switches.** `--switches` taps them too, looks at the rules, and taps them back.
+- **`walk tests MAP -o FOLDER`** writes a flow for each screen: the shortest way there, then an `expect` that it is up.
+  `--rules` puts the rules in each.
+- **`walk diff OLD NEW`** compares the maps of two builds: screens and controls that are gone (`-`) or new (`+`), and
+  controls that lead elsewhere (`~`). Exit 1 when there is a difference. A walk that stopped at a limit may not have
+  reached a screen that is still there; the command says so.
+- **What it leaves alone.** Switches, sliders, text fields (unless told as above), web pages, a system alert's answers other than a refusal
   (`Don't Allow`, `Not Now`, `Cancel`), and every control whose label has a word that may change or cost something
   (`Delete`, `Buy`, `Send`, `Sign Out`, `Reset`, ...). `--deny WORD` adds a word and `--allow WORD` takes one off the
   list. The words are English (on a device in another language the walk says so when no `--deny` is given), and a
@@ -345,7 +365,7 @@ x86sim --phone qa walk com.example.app --rules rules.toml  # also checks what mu
   screen with it instead of finding its way again.
 
 What it can't tell: two screens with the same title and nearly the same elements are one to it, a control without a
-label or identifier isn't tried, and a page that needs text typed or a sign-in ends the way there. The map's fields:
+label or identifier isn't tried, and a page that needs text typed or a sign-in ends the way there without `--inputs`. The map's fields:
 docs/JSON.md `walk`.
 
 ### Text in pixels (OCR)
