@@ -146,7 +146,7 @@ pub fn vary<P: Phone + ?Sized>(app: &str, plan: &Plan, phone: &mut P, run: &dyn 
 fn all<P: Phone + ?Sized>(app: &str, plan: &Plan, phone: &mut P, run: &dyn Fn(&mut P) -> Report, say: &mut dyn FnMut(&str)) -> Result<Varied> {
     let t0 = Instant::now();
     phone.vary(&[])?;
-    let since = crate::now();
+    let since = phone.now();
     let first = run(phone);
     let mut out = Varied { flow: first.flow.clone(), phone: first.phone.clone(), seed: plan.seed, ..Default::default() };
     if !first.ok {

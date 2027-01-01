@@ -216,11 +216,19 @@ pub trait Eyes {
     fn look(&mut self) -> Result<Snapshot>;
     /// The app's recorded requests since a time that `filter` (net_log's) matches, a line each, those in flight too
     fn requests(&mut self, app: &str, filter: &str, since: f64) -> Vec<String>;
+    /// Now, by the device's clock (the requests' times are its own)
+    fn now(&self) -> f64 {
+        crate::now()
+    }
     /// Records the app's requests from its next launch on, or stops that; answers whether it did already
     fn capture(&mut self, app: &str, on: bool) -> Result<bool>;
 }
 
 impl<T: AsRef<Instance>> Eyes for T {
+    fn now(&self) -> f64 {
+        crate::clock::date(&self.as_ref().dir)
+    }
+
     fn look(&mut self) -> Result<Snapshot> {
         ax::snapshot(self.as_ref(), ax::SnapOpts::default())
     }
@@ -279,7 +287,7 @@ impl Watch {
         ensure!(!counts || !app.is_empty(), "at_most: counts an app's requests, and the flow names no app ([setup] app)");
         let captured = counts && !phone.capture(app, true)?;
         let rules = rules.into_iter().map(|rule| State { on: rule.after.is_none(), rule, shown: false, acts: 0, checked: 0, broken: false }).collect();
-        Ok(Watch { rules, app: app.into(), since: crate::now(), captured })
+        Ok(Watch { rules, app: app.into(), since: phone.now(), captured })
     }
 
     /// The app starts again: what came `after` something is over, and what goes on `until` something begins anew

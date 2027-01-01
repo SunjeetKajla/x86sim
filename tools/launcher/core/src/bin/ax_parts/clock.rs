@@ -2,7 +2,7 @@
 use anyhow::{bail, Result};
 use x86sim_core::{clock, instance::Instance};
 
-pub const USAGE: &str = "  clock  |  clock SPEED (0.05 to 1)  |  clock catchup";
+pub const USAGE: &str = "  clock  |  clock SPEED (0.05 to 4)  |  clock catchup";
 
 pub fn run(inst: &Instance, args: Vec<String>) -> Result<()> {
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
