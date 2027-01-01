@@ -169,7 +169,8 @@ It says which disturbance made a difference and after which step.
 x86sim --phone work flow run pay --rules rules.toml --vary-replies 20
 ```
 
-Each run delays the app's requests in another way, and a failing one can be made again by its number.
+With `--shards 3` the runs are spread over three devices of a [pool](LIMITS.md#device-pools); `--disturb` and `walk` take it
+too. Each run delays the app's requests in another way, and a failing one can be made again by its number.
 [How it works](reference/AGENT-TOOLS.md#varied-replies)
 
 **Maestro tests** run as they are, one file or a whole folder:

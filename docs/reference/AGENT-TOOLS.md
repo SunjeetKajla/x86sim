@@ -363,6 +363,19 @@ x86sim --phone qa flow run pay.toml --rules shop-rules.toml --vary-replies 20 --
 - **Afterwards** the mocks and the recording are as they were. `URLSession` requests of third-party apps only. Exit 1 when
   a run failed; `--json` prints the report (docs/JSON.md `flow-replies`).
 
+#### On several devices
+
+`--disturb`, `--vary-replies` and `walk` take `--shards N`, as `x86sim test` does: N devices of a pool, or those named with
+`--shard-on PHONE` (again for each). The kinds or runs are dealt to them, and the answer is one report.
+
+```sh
+x86sim pool up 3 --from logged-in                                    # three devices that start from a saved one
+x86sim flow run pay.toml --rules rules.toml --vary-replies 30 --shards 3
+x86sim walk com.example.app --shards 3 --install MyApp.app
+```
+
+The app has to be on every device: in the saved one, or put there with `--install`. Pool devices go back afterwards.
+
 ### Walking an app
 
 `x86sim walk` goes through an app by itself and writes the map of its screens (`tools/launcher/core/src/walk.rs`). No
@@ -418,6 +431,9 @@ x86sim walk diff old.map.json new.map.json                 # what changed betwee
   is 1. `walk route MAP "the rule's name" --rules FILE` gives the way there as a flow that breaks the rule again. After a
   tap that requests are counted `per`, the walk waits for late ones. A control is tapped once, so what takes two taps
   (a coupon used twice) is not found this way.
+- **Several devices.** With `--shards N` they make one map: each takes a control nobody has tried, on a screen where no
+  other device is if there is one, and puts what it found into the map. A device that stops answering leaves the walk; the
+  others go on. Each device has its own app data, so what one changed the others don't see.
 - **Dead ends.** A screen with no back button and no control that leads anywhere is tried with the two swipes that close a
   page or a sheet. If neither does, it is reported as a dead end: only starting the app again leads out. This alone does
   not change the exit status (an app may mean it). iPhone and iPad only.

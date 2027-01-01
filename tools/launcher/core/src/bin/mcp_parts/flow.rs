@@ -154,12 +154,12 @@ pub fn call(name: &str, a: &Value, phone: &dyn Fn() -> Result<instance::Instance
                     Some(f) => runner(&f, &env, rules_of(a))?,
                     None => runner_of(flow_of(a)?.0, rules_of(a)),
                 };
-                let say = &mut |l: &str| tracing::info!(component = "flow", "{l}");
+                let say = &|l: &str| tracing::info!(component = "flow", "{l}");
                 if let Some(runs) = a["vary_replies"].as_u64() {
-                    let plan = replies::Plan { runs: runs as usize, seed: a["seed"].as_u64().unwrap_or_else(any_seed), only: a["vary_run"].as_u64().map(|n| n as usize), fail: a["fail_replies"] == true };
-                    return x86sim_core::json::value(&varied(it, &plan, inst, say)?);
+                    let plan = replies::Plan { runs: runs as usize, seed: a["seed"].as_u64().unwrap_or_else(any_seed), only: a["vary_run"].as_u64().map(|n| vec![n as usize]), fail: a["fail_replies"] == true };
+                    return x86sim_core::json::value(&varied(it, &plan, vec![inst], say)?);
                 }
-                x86sim_core::json::value(&disturbed(it, a["disturb"].as_str().unwrap_or(""), inst, say)?)
+                x86sim_core::json::value(&disturbed(it, a["disturb"].as_str().unwrap_or(""), vec![inst], say)?)
             }
             "flow_run" if a["file"].as_str().is_some_and(|f| maestro::is_maestro(&flow::named(f))) => {
                 let list = |k: &str| a[k].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
@@ -188,7 +188,7 @@ pub fn call(name: &str, a: &Value, phone: &dyn Fn() -> Result<instance::Instance
 }
 
 /// A flow as something to run again and again, and the app it is about
-type Runner = (String, Box<dyn Fn(Option<&disturb::Twist>, &mut Phone) -> flow::Report>);
+type Runner = (String, Box<dyn Fn(Option<&disturb::Twist>, &mut Phone) -> flow::Report + Send + Sync>);
 
 /// The flow at `path`, ours or Maestro's
 fn runner(path: &Path, env: &BTreeMap<String, String>, rules: Vec<Value>) -> Result<Runner> {
@@ -205,13 +205,27 @@ fn runner_of(mut f: flow::Flow, rules: Vec<Value>) -> Runner {
     (f.setup.app.clone().unwrap_or_default(), Box::new(move |t, p| flow::run_with(&f, None, t, p)))
 }
 
-fn disturbed((app, run): Runner, kinds: &str, inst: instance::Instance, say: &mut dyn FnMut(&str)) -> Result<disturb::Disturbed> {
-    anyhow::ensure!(!app.is_empty(), "disturb: the flow names no app ([setup] app)");
-    disturb::disturb(&disturb::Kind::list(kinds)?, &mut Phone(inst), &*run, say)
+/// `share` on each of the devices at once with its part, and all the answers
+fn at_once<P: Send, T: Send>(parts: Vec<P>, devs: Vec<instance::Instance>, share: impl Fn(P, Phone) -> Result<T> + Sync) -> Result<Vec<T>> {
+    std::thread::scope(|s| {
+        let all: Vec<_> = parts.into_iter().zip(devs).map(|(p, d)| s.spawn(|| share(p, Phone(d)))).collect();
+        all.into_iter().map(|t| t.join().unwrap_or_else(|_| bail!("a device's share stopped"))).collect()
+    })
 }
 
-fn varied((app, run): Runner, plan: &replies::Plan, inst: instance::Instance, say: &mut dyn FnMut(&str)) -> Result<replies::Varied> {
-    replies::vary(&app, plan, &mut Phone(inst), &|p| run(None, p), say)
+/// The flow with each disturbance, the kinds dealt to the devices
+fn disturbed((app, run): Runner, kinds: &str, devs: Vec<instance::Instance>, say: &(dyn Fn(&str) + Sync)) -> Result<disturb::Disturbed> {
+    anyhow::ensure!(!app.is_empty(), "disturb: the flow names no app ([setup] app)");
+    let kinds = disturb::Kind::list(kinds)?;
+    let parts = (0..devs.len().min(kinds.len())).map(|i| kinds.iter().skip(i).step_by(devs.len()).copied().collect::<Vec<_>>()).collect();
+    let all = at_once(parts, devs, |k, mut p| disturb::disturb(&k, &mut p, &*run, &mut |l| say(l)))?;
+    Ok(disturb::Disturbed::together(all, &kinds))
+}
+
+/// The flow with varied replies, the runs dealt to the devices
+fn varied((app, run): Runner, plan: &replies::Plan, devs: Vec<instance::Instance>, say: &(dyn Fn(&str) + Sync)) -> Result<replies::Varied> {
+    let all = at_once(plan.deal(devs.len()), devs, |plan, mut p| replies::vary(&app, &plan, &mut p, &|p| run(None, p), &mut |l| say(l)))?;
+    Ok(replies::Varied::together(all))
 }
 
 /// A seed nobody chose: small enough to type
@@ -287,8 +301,9 @@ pub fn main(mut a: Vec<String>) -> Result<i32> {
     let kinds = opt(&mut a, "--disturb");
     let mut number = |o: &str| opt(&mut a, o).map(|n| n.parse::<u64>().map_err(|_| x86sim_core::exit::fail(2, format!("{o}: a number, not {n:?}")))).transpose();
     let (vary, seed, only) = (number("--vary-replies")?, number("--seed")?, number("--vary-run")?);
-    let plan = vary.map(|n| replies::Plan { runs: n as usize, seed: seed.unwrap_or_else(any_seed), only: only.map(|n| n as usize), fail: false });
+    let plan = vary.map(|n| replies::Plan { runs: n as usize, seed: seed.unwrap_or_else(any_seed), only: only.map(|n| vec![n as usize]), fail: false });
     let plan = plan.map(|p| replies::Plan { fail: flag(&mut a, "--fail-replies"), ..p });
+    let shards = crate::x86sim_parts::args::Shards::of(&mut a)?;
     let mut env = BTreeMap::new();
     while let Some(kv) = opt(&mut a, "-e").or_else(|| opt(&mut a, "--env")) {
         let (k, v) = kv.split_once('=').ok_or_else(|| x86sim_core::exit::fail(2, format!("-e: NAME=VALUE, not {kv:?}")))?;
@@ -300,19 +315,21 @@ pub fn main(mut a: Vec<String>) -> Result<i32> {
         bail!(x86sim_core::exit::fail(2, format!("flow: unknown option {x} (x86sim flow --help)")));
     }
     let inst = instance::load(&devlife::configured_device());
-    let usage = "x86sim flow run FILE|FOLDER [--rules FILE]... [--disturb all|KIND,...] [--vary-replies N [--seed S] [--vary-run K] [--fail-replies]] [-e NAME=VALUE]... [--include-tags T,...] [--exclude-tags T,...] [--junit F] [--json] | shrink FILE [--rules FILE]... [-o OUT] [--check CMD] [--max-tries N] [--json] | record start [--app BUNDLEID] | record stop OUT | record status";
+    let usage = "x86sim flow run FILE|FOLDER [--rules FILE]... [--disturb all|KIND,...] [--vary-replies N [--seed S] [--vary-run K] [--fail-replies]] [--shards N [--shard-pool POOL] | --shard-on PHONE... [--install APP]] [-e NAME=VALUE]... [--include-tags T,...] [--exclude-tags T,...] [--junit F] [--json] | shrink FILE [--rules FILE]... [-o OUT] [--check CMD] [--max-tries N] [--json] | record start [--app BUNDLEID] | record stop OUT | record status";
     match (a.first().map(String::as_str), a.get(1)) {
         (Some("run"), Some(file)) if kinds.is_some() || plan.is_some() => {
             anyhow::ensure!(kinds.is_none() || plan.is_none(), x86sim_core::exit::fail(2, "--disturb or --vary-replies, one at a time"));
             let it = runner(&flow::named(file), &env, more)?;
-            let say = &mut |l: &str| {
+            let lease = shards.as_ref().map(|s| s.take("x86sim flow run", &it.0)).transpose()?;
+            let devs = lease.as_ref().map_or_else(|| vec![inst], |l| l.devs.clone());
+            let say = &|l: &str| {
                 if !json {
                     println!("{l}");
                 }
             };
             let (ok, v, text) = match &plan {
-                Some(plan) => varied(it, plan, inst, say).and_then(|v| Ok((v.ok, x86sim_core::json::value(&v)?, v.summary())))?,
-                None => disturbed(it, &kinds.unwrap_or_default(), inst, say).and_then(|d| Ok((d.ok, x86sim_core::json::value(&d)?, d.summary())))?,
+                Some(plan) => varied(it, plan, devs, say).and_then(|v| Ok((v.ok, x86sim_core::json::value(&v)?, v.summary())))?,
+                None => disturbed(it, &kinds.unwrap_or_default(), devs, say).and_then(|d| Ok((d.ok, x86sim_core::json::value(&d)?, d.summary())))?,
             };
             if json {
                 println!("{}", serde_json::to_string_pretty(&v)?);

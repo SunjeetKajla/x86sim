@@ -211,12 +211,14 @@ impl Devices for Named {
 /// --shards N: devices leased from the pool for this process; a dead one given back (reset by a fresh boot)
 struct Pool {
     pool: String,
+    /// who the pool says holds them
+    who: String,
     held: BTreeMap<PathBuf, String>,
 }
 
 impl Devices for Pool {
     fn take(&mut self) -> Option<PathBuf> {
-        let o = crate::pool::TakeOpts { holder: "x86sim test --shards".into(), holder_pid: Some(std::process::id()), ttl_s: 0, reset: String::new(), wait_s: 600, ..Default::default() };
+        let o = crate::pool::TakeOpts { holder: self.who.clone(), holder_pid: Some(std::process::id()), ttl_s: 0, reset: String::new(), wait_s: 600, ..Default::default() };
         let taken = match crate::pool::take(&self.pool, &o) {
             Ok(t) => t,
             Err(e) => {
@@ -253,6 +255,57 @@ impl Pool {
     fn give(&mut self, dev: &Path, reset: Option<&str>) {
         if let Some(id) = self.held.remove(dev) {
             let _ = crate::pool::release(&self.pool, &id, reset);
+        }
+    }
+}
+
+/// Where the devices of a run come from: those named (`--shard-on`), else `n` of a pool (`--shards`); and how many
+fn provider(what: &str, on: &[String], n: Option<usize>, pool: &str) -> Result<(Box<dyn Devices + Send>, usize)> {
+    if !on.is_empty() {
+        let mut devs = vec![];
+        for n in on {
+            let d = super::device_path(n).ok_or_else(|| fail(2, format!("{what}: no device {n}")))?;
+            anyhow::ensure!(device_running(&d), fail(2, format!("{what}: {n} is not running (x86sim start {n})")));
+            devs.push(d);
+        }
+        let n = devs.len();
+        return Ok((Box::new(Named { devs }), n));
+    }
+    let n = n.filter(|n| *n > 0).ok_or_else(|| fail(2, format!("{what}: --shards N or --shard-on PHONE")))?;
+    Ok((Box::new(Pool { pool: pool.into(), who: format!("{what} --shards"), held: BTreeMap::new() }), n))
+}
+
+/// Devices for something else than tests to run on at once (a walk, a flow's runs), given back when dropped
+pub struct Lease {
+    from: Box<dyn Devices + Send>,
+    pub devs: Vec<crate::instance::Instance>,
+}
+
+impl Lease {
+    /// As [`provider`]; fewer when the pool has no more
+    pub fn take(what: &str, on: &[String], n: Option<usize>, pool: &str) -> Result<Lease> {
+        let (mut from, n) = provider(what, on, n, pool)?;
+        let devs: Vec<_> = (0..n).map_while(|_| from.take()).map(|d| crate::instance::load(&d)).collect();
+        anyhow::ensure!(!devs.is_empty(), fail(2, format!("{what}: no device to run on")));
+        Ok(Lease { from, devs })
+    }
+
+    /// Puts the app on them (`file`, if there is one); an error when a device does not have it then
+    pub fn install(&self, app: &str, file: Option<&Path>) -> Result<()> {
+        for d in &self.devs {
+            if let Some(f) = file {
+                crate::apps::install(d, f)?;
+            }
+            anyhow::ensure!(crate::apps::on_disk(d).iter().any(|a| a.bundle_id == app), fail(2, format!("{app} is not installed on {} (--install APP puts it on every device)", d.name)));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        for d in &self.devs {
+            self.from.release(&d.dir);
         }
     }
 }
@@ -454,20 +507,7 @@ pub fn main(a: &Args, con: &Console) -> Result<i32> {
             con.out(s);
         }
     };
-    let (mut provider, n): (Box<dyn Devices + Send>, usize) = if !a.shard_on.is_empty() {
-        let mut devs = vec![];
-        for n in &a.shard_on {
-            let d = super::device_path(n).ok_or_else(|| fail(2, format!("x86sim test: no device {n}")))?;
-            anyhow::ensure!(device_running(&d), fail(2, format!("x86sim test: {n} is not running (x86sim start {n})")));
-            devs.push(d);
-        }
-        let n = devs.len();
-        (Box::new(Named { devs }), n)
-    } else if let Some(n) = a.shards {
-        (Box::new(Pool { pool: a.shard_pool.clone(), held: BTreeMap::new() }), n)
-    } else {
-        return Err(fail(2, "x86sim test: --shards N or --shard-on PHONE"));
-    };
+    let (mut provider, n) = provider("x86sim test", &a.shard_on, a.shards, &a.shard_pool)?;
     let mut taken: Vec<PathBuf> = vec![];
     let r = (|| -> Result<i32> {
         let first = provider.take().ok_or_else(|| fail(2, "x86sim test: no device to run on"))?;
@@ -623,7 +663,7 @@ mod tests {
 
     #[test]
     fn shards_remember_distinct_leases_even_with_duplicate_display_names() {
-        let mut pool = Pool { pool: "qa".into(), held: BTreeMap::new() };
+        let mut pool = Pool { pool: "qa".into(), who: "x86sim test --shards".into(), held: BTreeMap::new() };
         let lease = |id: &str| crate::pool::Taken {
             phone: "QA".into(), id: id.into(), path: Path::new("/devices").join(id), ..Default::default()
         };

@@ -1,6 +1,6 @@
 //! x86sim walk: an app gone through by itself, the map of its screens and the ways in it (core walk.rs).
 //! Exit 0 done, 1 the app crashed or broke a rule on the way (or an error).
-use crate::x86sim_parts::args::{flag, need};
+use crate::x86sim_parts::args::{flag, need, Shards};
 use anyhow::{bail, ensure, Context, Result};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -11,6 +11,7 @@ use x86sim_core::{instance, json};
 
 const USAGE: &str = "usage: x86sim [--phone NAME] walk BUNDLEID [-o MAP.json] [--screens N] [--depth N] [--controls N] [--minutes N]
                                       [--deny WORD]... [--allow WORD]... [--rules FILE]... [--inputs FILE] [--switches] [--disturb KIND,...] [--json]
+                                      [--shards N [--shard-pool POOL] | --shard-on PHONE... [--install APP]]
        x86sim walk show MAP.json [--mermaid]
        x86sim walk route MAP.json NAME [--rules FILE]... [--inputs FILE] [-o FLOW.toml]
        x86sim walk tests MAP.json -o FOLDER [--rules FILE]... [--inputs FILE]
@@ -26,6 +27,7 @@ const USAGE: &str = "usage: x86sim [--phone NAME] walk BUNDLEID [-o MAP.json] [-
   gets past forms; the map does not hold the texts, a flow written with --inputs does. --switches: tap those too, and
   back again. --disturb: on each new screen do and undo leave (home and back), lock, rotate, text-size, dark or memory
   (all: each of them); the screen has to be the same after it.
+  --shards: on N devices of a pool at once (--shard-on: on these), which make one map; --install puts the app on them.
   show: the map as text, or a Mermaid flowchart. route: the shortest way to a screen (its title or id), a control
   (its label) or where a rule was broken (its name), as a flow (x86sim flow run repeats it, flow shrink cuts it down).
   tests: a flow per screen that goes there and checks that it is up. diff: what is gone (-), new (+) or leads elsewhere
@@ -66,6 +68,7 @@ pub fn run(pick: impl Fn() -> Result<instance::Instance>, mut a: Vec<String>) ->
         lim.disturb = Kind::list(&k)?;
         ensure!(!lim.disturb.iter().any(|k| matches!(k, Kind::DoubleTap | Kind::Reopen)), "--disturb: double-tap and reopen are for flows (x86sim flow run F --disturb)");
     }
+    let shards = Shards::of(&mut a)?;
     let mut rules = vec![];
     while let Some(f) = need(&mut a, "--rules")? {
         rules.extend(x86sim_core::rules::load(Path::new(&f))?);
@@ -109,13 +112,17 @@ pub fn run(pick: impl Fn() -> Result<instance::Instance>, mut a: Vec<String>) ->
             let file = out.unwrap_or_else(|| format!("{app}.map.json").into());
             let mut m = if file.exists() { Map::load(&file)? } else { Map { app: app.into(), ..Default::default() } };
             ensure!(m.app == app, "{} is the map of {} (-o: another file)", file.display(), m.app);
-            let inst = pick()?;
+            let lease = shards.map(|s| s.take("x86sim walk", app)).transpose()?;
+            let devs = lease.as_ref().map_or_else(|| Ok(vec![pick()?]), |l| anyhow::Ok(l.devs.clone()))?;
+            let inst = &devs[0];
             let prefs = read_dict(&inst.dir.join("data/Library/Preferences/.GlobalPreferences.plist")).unwrap_or_default();
             let lang = prefs.get("AppleLanguages").and_then(|l| l.as_array()?.first()?.as_string()).unwrap_or("en");
             if lim.deny.is_empty() && !lang.starts_with("en") {
                 eprintln!("x86sim walk: the words left alone (Delete, Buy, ...) are English and this device's language is {lang}: add yours with --deny");
             }
-            let held = walk::walk(&mut m, &mut Device(&inst, app, &mut |tool, args| crate::mcp::call_on(&inst, tool, args)), &lim, &rules, &mut |m| m.write(&file), &mut |l| eprintln!("{l}"))?;
+            let mut calls: Vec<_> = devs.iter().map(|d| move |tool: &str, args: &serde_json::Value| crate::mcp::call_on(d, tool, args)).collect();
+            let mut apps: Vec<_> = devs.iter().zip(&mut calls).map(|(d, c)| Device(d, app, c)).collect();
+            let held = walk::walk(&mut m, apps.iter_mut().map(|a| a as &mut (dyn walk::App + Send)).collect(), &lim, &rules, &mut |m| m.write(&file), &mut |l| eprintln!("{l}"))?;
             if as_json {
                 json::print(&m)?;
             } else {
