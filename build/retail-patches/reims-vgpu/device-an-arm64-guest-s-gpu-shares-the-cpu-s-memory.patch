@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: designgears <bobby@designgears.com>
+Date: Fri, 1 Jan 2027 04:00:00 -0700
+Subject: [PATCH] device: an arm64 guest's GPU shares the CPU's memory
+
+On a host GPU with memory of its own (an RTX 5090) the device told an
+iPhone so (hasUnifiedMemory NO), as the host's GPU answers. No Apple GPU
+of an arm64 system does. Since iDroid v0.14.1's Metal driver (0.24.0), the
+home screen's labels and symbols were noise there and Maps was red; with
+one memory told, all of it is right.
+
+The guest is told one memory, and the decoder keeps its Managed resources
+so. The caches' budget and the surface hold still go by the host's GPU.
+
+Probably the cause: a shader of an arm64 guest that reached a Managed
+buffer through a residency set read old bytes on such a GPU, which
+upstream's bundle mends (acde334a6, c361d29d2, 48e5d9191; no iDroid
+release has it yet). It was none of these, tried one at a time: the
+uploads' way (SURFACE_ORDER withheld), the chunks' ranges (the whole chunk
+named), UPLOADS_WRITTEN not taken, the command buffers' pieces.
+
+Upstream-Status: Inappropriate [upstream keeps the host GPU's answer for its guests, reims-vgpu issue 255]
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/reims-vgpu/src/graphics.rs             | 14 +++++++++-----
+ crates/reims-vgpu/src/graphics/device_info.rs | 27 +++++++++++++++++++++++++++
+ 2 files changed, 36 insertions(+), 5 deletions(-)
+
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index d444ac6..a8a9b33 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -1087,7 +1087,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+             }
+             // `Managed` resources are one copy where the platform answers that the GPU shares the
+             // CPU's memory, else two, which hold Metal's contract on any GPU: the guest's device
+-            // answers `hasUnifiedMemory` alike, from the blob.
++            // answers `hasUnifiedMemory` alike, from the blob. An arm64 guest's is one memory on
++            // any GPU ([`device_info::one_memory`]); what the host decides for the GPU itself (its
++            // caches' budget, the hold) goes by the GPU's own (`gpu_shares_memory`).
++            let gpu_shares_memory = identity.flags.has_unified_memory.unwrap_or(false);
++            let identity = device_info::one_memory(identity, config.guest_arch);
+             let unified_memory = identity.flags.has_unified_memory.unwrap_or(false);
+             let meshes = device_info::makes_mesh_pipelines(&identity);
+             let makes_rate_maps = device_info::makes_rate_maps(&identity);
+@@ -1230,7 +1234,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+             // guest's CPU writes around such a make (`decode::surface_cache`'s `shapes`, "The
+             // hold"). One whose driver takes neither the guest's RAM nor the region by address
+             // copies nothing, and does not.
+-            let offers_hold = unified_memory
++            let offers_hold = gpu_shares_memory
+                 && decoder.surface_pages_available()
+                 && takes_pointers(&platform, &gpu_device, config.memory_map.as_ref(), &region);
+             // A host of 16 KiB pages offers the guest RAM's features only to a guest that takes
+@@ -1329,20 +1333,20 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+             // the guest's pages, so the copies stay bounded on a small host; where it has memory
+             // of its own they are that memory, beside what the platform places there for the
+             // guest, so the caches leave it room.
+-            let cache_budget = cache_budget(own_memory, unified_memory);
++            let cache_budget = cache_budget(own_memory, gpu_shares_memory);
+             decoder.set_cache_budget(cache_budget);
+             // What is free of that memory changes while the VM runs, as a game beside it ends, and
+             // the caches' budget follows it.
+             let device = gpu_device.clone_ref();
+             decoder.follow_cache_budget(move || {
+-                self::cache_budget(device.own_memory_budget(), unified_memory)
++                self::cache_budget(device.own_memory_budget(), gpu_shares_memory)
+             });
+             if deferred_budget != 0 {
+                 log::info!(
+                     "IOSurface device caches: {} MiB at most, of the {} MiB of memory the GPU {}",
+                     cache_budget >> 20,
+                     own_memory >> 20,
+-                    if unified_memory {
++                    if gpu_shares_memory {
+                         "shares with the CPU"
+                     } else {
+                         "has of its own"
+diff --git a/crates/reims-vgpu/src/graphics/device_info.rs b/crates/reims-vgpu/src/graphics/device_info.rs
+index 2e4759a..4653404 100644
+--- a/crates/reims-vgpu/src/graphics/device_info.rs
++++ b/crates/reims-vgpu/src/graphics/device_info.rs
+@@ -662,6 +662,19 @@ fn lane_location(mut identity: IdentityCaps, guest: GuestArch) -> IdentityCaps {
+     identity
+ }
+ 
++/// `identity` with the memory of an arm64 guest's GPU: one, shared with the CPU, whatever the host's
++/// GPU has. Every Apple GPU an arm64 system knows answers `hasUnifiedMemory` YES (an iPhone's, an
++/// iPad's, a Watch's, an Apple TV's, every Apple silicon Mac's), so that is what its programs and the
++/// bundle meet there. Told NO, on a host GPU with memory of its own, the bundle keeps its chunks of
++/// `set*Bytes:` data as `Managed` buffers of two copies, and an iPhone's text was drawn as noise.
++/// An x86-64 guest's GPU may have either, as a Mac's with an Intel CPU has: it keeps the platform's.
++pub(crate) fn one_memory(mut identity: IdentityCaps, guest: GuestArch) -> IdentityCaps {
++    if guest == GuestArch::Arm64 {
++        identity.flags.has_unified_memory = Some(true);
++    }
++    identity
++}
++
+ /// Answers in `info` that the device is built in, as every Mac's GPU without a location is, for an
+ /// x86-64 guest on a host that encodes no ordinary H.264 and awaits no encoder of it
+ /// ([`GraphicsVideo::on_later_codec`](super::decode::GraphicsVideo::on_later_codec)). macOS codes
+@@ -895,6 +908,20 @@ mod tests {
+             .map(|k| info.feature_set_answers[k])
+     }
+ 
++    /// An arm64 guest's GPU shares the CPU's memory on any host GPU; an x86-64 guest's as the host's.
++    #[test]
++    fn an_arm64_guest_s_gpu_shares_the_cpu_s_memory() {
++        for host in [Some(true), Some(false), None] {
++            let told = |guest| {
++                let mut identity = IdentityCaps::default();
++                identity.flags.has_unified_memory = host;
++                one_memory(identity, guest).flags.has_unified_memory
++            };
++            assert_eq!(told(GuestArch::Arm64), Some(true));
++            assert_eq!(told(GuestArch::X86_64), host);
++        }
++    }
++
+     /// The blob mirrors the device's caps: the name, a limit and a flag by
+     /// position, and the version.
+     #[test]
