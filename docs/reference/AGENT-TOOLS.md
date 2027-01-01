@@ -187,8 +187,8 @@ next: since=1798785672.418203
 - **Only what is new:** give an answer's `next` as `since` the next time. Without `since`: the last minute. `--wait S`
   (`wait_s`) waits for the first event.
 - **Kept** on this computer while the phone runs (the last 1,000 or more lines): an app that crashed or is suspended is in it too.
-- **Limits:** a toast is a small view put over the app's page or window that goes again within 15 s, as UIKit and React
-  Native toast libraries make them; one drawn inside a SwiftUI view is not seen. On a [retail device](RETAIL.md) `launch`
+- **Limits:** a toast is a small view put over the app's page or window that goes again within 15 s, in React
+  Native one that also fades or slides; one drawn inside a SwiftUI view, or only moved off the screen, is not seen. On a [retail device](RETAIL.md) `launch`
   and `exit` are missing: they come from the simulator's launchd log. SwiftUI's pages show up when they are
   pushed, presented or a tab.
 

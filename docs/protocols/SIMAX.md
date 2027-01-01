@@ -66,7 +66,7 @@ The client sends one JSON object per line and gets one JSON line back for each. 
 request that is not answered within `timeout` seconds (default 5) gets `{"error": "busy: ..."}`. Every answer
 carries `pid`, `bundle`, `process`, `state` (`active`, `inactive`, `background`, `none`), `screen`
 `[w, h, scale]` in points, `orient`, `windows` (`class`, `level`, `key`, `frame`, `orient`, `screen`, back to
-front), `ms` and `wait_ms`.
+front), `touches` (the fingers the process has right now: a tap counts its hold from there), `ms` and `wait_ms`.
 
 `screen` and `orient` are those of the process's key window (else its largest): the bounds of the screen it is on
 and its scene's `UIInterfaceOrientation` (1 portrait, 2 upside down, 3 landscape left, 4 landscape right). UIKit's
