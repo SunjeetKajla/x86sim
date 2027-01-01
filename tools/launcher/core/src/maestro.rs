@@ -1265,7 +1265,7 @@ impl Run<'_> {
         }
         // as Maestro passes them: a text as UserDefaults reads it (-key value), true, false and numbers without the dash
         let args: Vec<String> = a.get("arguments").and_then(Value::as_object).into_iter().flatten().flat_map(|(k, v)| [if v.is_string() { format!("-{k}") } else { k.clone() }, txt(v)]).collect();
-        self.call("app_launch", json!({"bundle_id": id, "args": args}))?;
+        self.call("app_launch", json!({"bundle_id": id, "args": args, "watch_s": 0}))?;
         self.act = Some(Act::new("app_launch", id));
         done("")
     }
