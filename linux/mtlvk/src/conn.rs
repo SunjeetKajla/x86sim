@@ -973,7 +973,13 @@ static MIRROR_CHANGED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| s
 /// was made by the first draw or dispatch that used it, on the thread that encodes the render server's frames: a
 /// first-use wait (`Metrics::first_use_unfinished_waits`) in the middle of a frame. A draw that comes while its
 /// pipeline is still being made here waits for that make instead of starting its own.
-const FINISHERS: usize = 2;
+///
+/// How many: an app makes dozens of states at once, and with two threads the draws caught up with them (on empty shader
+/// caches the frames waited 1.13 s in all for a boot and six apps, 0.94 s with four). No more than four, and half the
+/// CPUs: a compile can take hundreds of MB in a driver.
+fn finishers() -> usize {
+    (std::thread::available_parallelism().map_or(4, |n| n.get()) / 2).clamp(1, 4)
+}
 enum Finish {
     Render(RenderPipelineState),
     Compute(ComputePipelineState),
@@ -981,7 +987,7 @@ enum Finish {
 static FINISHER: std::sync::LazyLock<Option<std::sync::mpsc::Sender<Finish>>> = std::sync::LazyLock::new(|| {
     let (tx, rx) = std::sync::mpsc::channel::<Finish>();
     let rx = Arc::new(Mutex::new(rx));
-    for i in 0..FINISHERS {
+    for i in 0..finishers() {
         let rx = rx.clone();
         let spawned = std::thread::Builder::new().name(format!("mtlvk-finish{i}")).spawn(move || loop {
             // the lock is held only while waiting for the next job, not while making it
