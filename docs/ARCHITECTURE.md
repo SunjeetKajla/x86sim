@@ -513,7 +513,7 @@ beside Apple's (`host/indigohid/hinge.m`; x86Sim's own adds the same service, `h
 The hinge: `hinge <degrees> [ms]` moves the angle between 0 (closed) and 180 (flat) in reports of at least one per
 whole degree, and repeats it every 100 ms while the phone is part open, as a hinge sensor streams. CoreMotion reads
 it from locationd's relay and SpringBoard's device pose picks the outer or inner display (it swaps at 85 degrees).
-The hub's hinge panel and MCP `sim_fold` offer the poses of Xcode's DeviceHub: closed, half open
+The hub's hinge panel, `x86sim fold` and MCP `sim_fold` offer the poses of Xcode's DeviceHub: closed, half open
 portrait, half open landscape, open; each also sets the orientation.
 
 ## GPU: metalhostd, vkmtl, mtlvk
@@ -679,8 +679,7 @@ each device's frame ring as H.264 (or JPEG; to a browser on the same machine the
 device page's panels, `devicehub.rs` Expo's device hub's routes for the phones (tools made for Apple's simulators,
 such as T3 Code's Device panel: [protocols/DEVICE-HUB.md](protocols/DEVICE-HUB.md)), `hub/` what the page manages on the machine (devices, versions, pre-translation with its
 automatic runs, settings and self-update, setup, the toolchain, pools, the Apple Account sign-in), `app.rs` the app
-window (`x86sim open`). `servesim.rs` answers serve-sim's helper routes (stream, input) from the same streams
-and input, for viewers built on serve-sim (T3 Code's Device panel). What an agent's tools do on a phone (`acts.rs`)
+window (`x86sim open`). What an agent's tools do on a phone (`acts.rs`)
 goes through a file beside the phone's frame ring to each viewer's socket as `{"t": "act"}` messages, and the page
 draws it over the picture; the first viewer makes the file, and without one nothing is written. The page is `tools/launcher/web`: Rust (Dioxus 0.7) compiled to WebAssembly, with the API's
 types shared with the server through `tools/launcher/web/hubapi`, DioxusLabs' headless components where the CSP allows

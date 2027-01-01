@@ -14,6 +14,7 @@ use super::server::{self, Grant, Input, Req, Server};
 use super::video::{self, Codec, Out, Screen, StreamKey};
 use super::ws;
 use super::Role;
+use crate::hid;
 use crate::instance::{self, Instance};
 use serde_json::{json, Value};
 use std::io::Write;
@@ -344,10 +345,12 @@ pub fn screen(inst: &Instance, orient: &mut u32, input: bool) -> Value {
 pub enum Action {
     /// the hub's own input messages (server.rs `Input`: as the browser view sends them)
     Input(Vec<Value>),
-    /// an answer on the socket
-    Reply(Vec<u8>),
     /// the end of a scripted gesture (with its request id): answered once what came before it is done
     Sync(Option<u64>),
+    /// a two-screen phone's hinge: the answer's kind, its fields, and the hub's input (or why there is none)
+    Hinge(u8, Value, Result<Value, &'static str>),
+    /// the hinge's state
+    HingeState,
     Ignore,
 }
 
@@ -363,11 +366,6 @@ pub fn map_input(msg: &[u8], size: (u32, u32)) -> Action {
         Some("move") => Some("move"),
         Some("end") => Some("up"),
         _ => None,
-    };
-    let answer = |code: u8, body: Value| {
-        let mut b = vec![code];
-        b.extend_from_slice(body.to_string().as_bytes());
-        Action::Reply(b)
     };
     match kind {
         // a touch, x and y 0..1 of the screen upright; edges as Apple's Simulator marks them (the hub's rule)
@@ -405,25 +403,68 @@ pub fn map_input(msg: &[u8], size: (u32, u32)) -> Action {
             _ => Action::Ignore,
         },
         12 => one(json!({"t": "sys", "a": "soft_keyboard"})),
-        // a two-screen phone's hinge and poses are the hub page's own (its screen says it has none to drive here)
-        15 => answer(HINGE_ANSWER, json!({"ok": false, "error": "the hinge is driven from x86Sim's hub page"})),
-        16 => answer(POSE_ANSWER, json!({"requestId": v["requestId"], "ok": false, "error": "the hinge is driven from x86Sim's hub page"})),
-        19 => answer(HINGE_STATE, json!({"ok": false, "error": "Hinge state is unavailable"})),
+        15 => Action::Hinge(HINGE_ANSWER, json!({"angle": v["angle"]}), hinge_angle(&v["angle"])),
+        16 => {
+            let input = match v["requestId"].as_u64() {
+                Some(1..) => hinge_command(&v["command"]),
+                _ => Err("Invalid hinge control request."),
+            };
+            Action::Hinge(POSE_ANSWER, json!({"requestId": v["requestId"]}), input)
+        }
+        19 => Action::HingeState,
         17 if rest.is_empty() => Action::Sync(None),
         17 => v["requestId"].as_u64().filter(|r| *r > 0).map_or(Action::Ignore, |r| Action::Sync(Some(r))),
         _ => Action::Ignore,
     }
 }
 
+/// The device hub's poses that are one of the hub's (hid::HINGE_POSES), by its names
+const POSES: [(&str, &str); 4] = [("closed", "closed"), ("book", "half-portrait"), ("laptop", "half-landscape"), ("open", "open")];
+
+fn hinge_angle(v: &Value) -> Result<Value, &'static str> {
+    let deg = v.as_f64().filter(|d| (0.0..=180.0).contains(d)).ok_or("Hinge angle must be a number from 0 to 180 degrees.")?;
+    Ok(json!({"t": "hinge", "deg": deg}))
+}
+
+/// A hinge command of the device hub as the hub page's own input
+fn hinge_command(c: &Value) -> Result<Value, &'static str> {
+    match (c["control"].as_str(), c["value"].as_str()) {
+        (Some("angle"), _) => hinge_angle(&c["value"]),
+        (Some("pose"), Some(p)) => {
+            let (_, pose) = POSES.iter().find(|(name, _)| *name == p).ok_or("x86Sim's poses are closed, book, laptop and open.")?;
+            Ok(json!({"t": "hinge", "pose": pose}))
+        }
+        (Some("physical" | "table"), _) => Err("x86Sim has no table mode and no face-down pose."),
+        _ => Err("Invalid hinge control request."),
+    }
+}
+
+/// The hinge as the device hub tells it: the angle now, how the phone is held, the pose the two make
+fn hinge_state(deg: f64, orientation: Option<&str>) -> Value {
+    let o = orientation.unwrap_or("portrait");
+    let pose = POSES.iter().find(|(_, key)| hid::HINGE_POSES.iter().any(|p| p.key == *key && (p.angle - deg).abs() <= 0.5 && p.orientation == Some(o)));
+    let held = match o {
+        "portraitUpsideDown" => "pud",
+        "landscapeLeft" => "landscape-left",
+        "landscapeRight" => "landscape-right",
+        "faceUp" => "faceup",
+        "faceDown" => "facedown",
+        _ => "portrait",
+    };
+    json!({"hingeAngle": deg, "physicalOrientation": held, "hingePose": pose.map(|p| p.0), "tableMode": false, "tableModeAvailable": false})
+}
+
+fn tagged(kind: u8, v: &Value) -> Vec<u8> {
+    let mut b = vec![kind];
+    b.extend_from_slice(v.to_string().as_bytes());
+    b
+}
+
 /// The answer to a gesture's end
 pub fn synced(id: Option<u64>, ok: bool) -> Vec<u8> {
     match id {
         None => vec![SYNCED, ok as u8],
-        Some(r) => {
-            let mut b = vec![SYNCED];
-            b.extend_from_slice(json!({"requestId": r, "ok": ok}).to_string().as_bytes());
-            b
-        }
+        Some(r) => tagged(SYNCED, &json!({"requestId": r, "ok": ok})),
     }
 }
 
@@ -442,11 +483,7 @@ fn socket(srv: &Arc<Server>, mut s: TcpStream, req: &Req, g: Grant, id: &str) {
     let control = g.role == Role::Control;
     let send = |s: &mut TcpStream, b: &[u8]| ws::write(s, 2, b);
     let mut orient = 0;
-    let screen_msg = |v: &Value| {
-        let mut b = vec![SCREEN];
-        b.extend_from_slice(v.to_string().as_bytes());
-        b
-    };
+    let screen_msg = |v: &Value| tagged(SCREEN, v);
     let mut last = screen(&inst, &mut orient, control);
     if (control && send(&mut s, &[ADMITTED]).is_err()) || send(&mut s, &screen_msg(&last)).is_err() {
         return;
@@ -484,7 +521,21 @@ fn socket(srv: &Arc<Server>, mut s: TcpStream, req: &Req, g: Grant, id: &str) {
                         None
                     }
                     Action::Sync(id) => Some(synced(id, control && !std::mem::take(&mut failed))),
-                    Action::Reply(b) => Some(b),
+                    Action::Hinge(kind, mut answer, asked) => {
+                        let done = if control { asked.map_err(String::from).and_then(|m| input.handle(&m)) } else { Err("this link can only watch".into()) };
+                        answer["ok"] = json!(done.is_ok());
+                        if let Err(e) = done {
+                            answer["error"] = json!(e);
+                        }
+                        Some(tagged(kind, &answer))
+                    }
+                    Action::HingeState => Some(tagged(
+                        HINGE_STATE,
+                        &match inst.hinge().filter(|_| control) {
+                            Some(deg) => json!({"ok": true, "state": hinge_state(deg, inst.orientation().as_deref())}),
+                            None => json!({"ok": false, "error": "Hinge state is unavailable"}),
+                        },
+                    )),
                     Action::Input(_) | Action::Ignore => None,
                 };
                 if reply.is_some_and(|b| send(&mut s, &b).is_err()) {
@@ -651,10 +702,31 @@ mod tests {
         assert_eq!(m(17, json!({"requestId": 7})), Action::Sync(Some(7)));
         assert_eq!(synced(None, true), vec![SYNCED, 1]);
         assert_eq!(synced(Some(7), false), msg(SYNCED, json!({"requestId": 7, "ok": false})));
-        assert!(matches!(m(16, json!({"requestId": 3, "command": {"control": "orientation"}})), Action::Reply(b) if b[0] == POSE_ANSWER && String::from_utf8_lossy(&b[1..]).contains("\"requestId\":3")));
         assert_eq!(map_input(&[], size), Action::Ignore);
         assert_eq!(map_input(&[3, b'{'], size), Action::Ignore);
         assert_eq!(m(99, json!({})), Action::Ignore);
+    }
+
+    #[test]
+    fn hinge_requests() {
+        let m = |k, v| map_input(&msg(k, v), (1206, 2622));
+        let pose = |r, c: Value| m(16, json!({"requestId": r, "command": c}));
+        let ok = |input| Action::Hinge(POSE_ANSWER, json!({"requestId": 3}), Ok(input));
+        assert_eq!(m(15, json!({"angle": 0})), Action::Hinge(HINGE_ANSWER, json!({"angle": 0}), Ok(json!({"t": "hinge", "deg": 0.0}))));
+        assert!(matches!(m(15, json!({"angle": 181})), Action::Hinge(HINGE_ANSWER, _, Err(_))));
+        assert_eq!(pose(3, json!({"control": "angle", "value": 90})), ok(json!({"t": "hinge", "deg": 90.0})));
+        // the device hub's names, as the hub page's poses (each one there is)
+        for (theirs, ours) in POSES {
+            assert_eq!(pose(3, json!({"control": "pose", "value": theirs})), ok(json!({"t": "hinge", "pose": ours})));
+            let p = hid::HingePose::named(ours).unwrap();
+            assert_eq!(hinge_state(p.angle, p.orientation)["hingePose"], theirs);
+        }
+        for c in [json!({"control": "pose", "value": "tent"}), json!({"control": "table", "value": true}), json!({"control": "physical", "value": "facedown"}), json!(null)] {
+            assert!(matches!(pose(3, c), Action::Hinge(POSE_ANSWER, _, Err(_))));
+        }
+        assert!(matches!(pose(0, json!({"control": "pose", "value": "open"})), Action::Hinge(_, _, Err(_))));
+        assert_eq!(hinge_state(42.0, Some("landscapeRight")), json!({"hingeAngle": 42.0, "physicalOrientation": "landscape-right", "hingePose": null, "tableMode": false, "tableModeAvailable": false}));
+        assert_eq!(map_input(&[19], (1, 1)), Action::HingeState);
     }
 
     #[test]

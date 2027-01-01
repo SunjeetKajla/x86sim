@@ -133,7 +133,7 @@ The file formats and the limits of each are in the [reference](reference/USAGE.m
 <img src="screens/duo.webp" alt="The dual-screen iPhone Duo half open in 3D, with its hinge controls beside it" width="100%">
 
 - **iPhone Duo.** Open and close it with the hinge slider; both screens are live. With Apple's 3D model, from your own
-  copy of Xcode, it turns in 3D.
+  copy of Xcode, it turns in 3D. From a shell: `x86sim --phone NAME fold open` (or `closed`, or an angle).
 - **Paired watch.** Pair a watch with an iPhone from either device's page, and they start, stop and show side by side.
 - **Apple TV.** The "at 1080p" models draw a quarter of the pixels, which helps on a slow GPU.
 

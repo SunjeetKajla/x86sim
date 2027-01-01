@@ -578,7 +578,8 @@ or twice that, shown at half its size, for colour as fine as the display (Sharp:
   Command), Ctrl+V types the clipboard into the device, F1 to F4 Home, Lock and volume, Keyboard > Software / Hardware
   (Toggle Software Keyboard, Connect Hardware Keyboard).
 - **Controls per platform**: iPhone / iPad buttons (Home, Lock, volume, Siri, Action, App Switcher), rotate, shake,
-  the iPhone Duo's hinge slider and fold poses, drawn in 3D when Apple's model is there; an
+  the iPhone Duo's hinge slider and fold poses, drawn in 3D when Apple's model is there (from a shell:
+  `x86sim --phone NAME fold closed|half-portrait|half-landscape|open|DEGREES`, which returns once the hinge is there); an
   Apple TV's Siri Remote; an Apple Watch's crown, side button and hand gestures (simulators); a
   Vision Pro's crown, and the mouse as its system pointer (hover, click, drag; the wheel scrolls where it points); a
   **retail Mac**'s absolute mouse pointer (hover, left/right/middle click, double click, drag, scroll wheel and
@@ -628,8 +629,8 @@ Mac, and some tools are built on its routes (T3 Code's Device panel, through age
 answers the same routes for each device, so such a viewer can show and drive an x86Sim phone:
 `/vendor/serve-sim/helper/<device>/stream.avcc` (H.264 in serve-sim's framing), `…/stream.mjpeg`, `…/config`,
 `…/health` and the input socket `/vendor/serve-sim/helper/ws?device=<device>` (touches, Home, Lock, the App Switcher,
-keys, orientation). `<device>` is the device's folder (`device-a64-…`); the token rules are the hub's (a view link
-watches only). Not served: serve-sim's Duo controls, `ax`, `foreground` and WebRTC.
+keys, orientation, an iPhone Duo's hinge). `<device>` is the device's folder (`device-a64-…`); the token rules are the hub's (a view link
+watches only). Not served: a Duo's panels as streams of their own, `ax`, `foreground` and WebRTC ([DEVICE-HUB.md](../protocols/DEVICE-HUB.md)).
 
 **Signing in without a token.** On your own tailnet (`--tailscale`, not Funnel) you are the owner by your Tailscale
 login: no token. Behind a named cloudflared tunnel you can put [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/)

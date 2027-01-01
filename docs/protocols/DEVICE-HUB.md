@@ -65,7 +65,8 @@ Each message is a kind byte, then JSON for most kinds. From the server:
 | `131` | at once, for a control link: input is taken (a view link gets none) |
 | `130` + `{width, height, orientation, inputUnavailable, keyboardUnavailable}` | at once and when it changes: the picture's size upright in device pixels, `portrait` / `portrait_upside_down` / `landscape_left` / `landscape_right` |
 | `145` + `1` / `0` (or `{requestId, ok}`) | the answer to a gesture's end (17) |
-| `143`, `144`, `147` | a two-screen phone's hinge requests (15, 16, 19), refused: its hinge is driven from the hub's page, and the screen message does not offer one |
+| `143` + `{angle, ok, error?}`, `144` + `{requestId, ok, error?}` | the answers to an iPhone Duo's hinge requests (15, 16): ok once the move has started |
+| `147` + `{ok, state: {hingeAngle, physicalOrientation, hingePose, tableMode, tableModeAvailable}}` | the answer to 19: the hinge now (an angle on its way while it moves) |
 
 From the client, each mapped onto the hub's own input (`server.rs` `Input`, which also serves the browser view):
 
@@ -78,10 +79,17 @@ From the client, each mapped onto the hub's own input (`server.rs` `Input`, whic
 | 7 | `{orientation}` | `orientation` (Device > Orientation) |
 | 9, 10, 12 | memory warning, `{delta}` crown, toggle software keyboard | `sys`, `crown`, `sys` |
 | 11 | `{dx, dy, x, y}`: the scroll in parts of the screen, the pointer 0..1 | `wheel` (in pages of the picture) |
+| 15 | `{angle}`, 0 closed to 180 open | `hinge` (the hub page's slider) |
+| 16 | `{requestId, command: {control, value}}`: `angle` with degrees, `pose` with `closed`, `book`, `laptop` or `open` | `hinge` (the slider; the poses closed, half-portrait, half-landscape, open). `tent`, `physical` and `table` are refused: no table mode here |
+| 19 | nothing | answered with `147` (control links) |
 | 17 | `[17]` or `{requestId}` | answered with `145` once what came before is done; ok unless an input failed since the last one |
 
 Other kinds are ignored. Input runs in order on the socket's thread. What a viewer holds down is let go when the
 socket closes.
+
+The screen message does not say `supportsHingeAngle`: a viewer that sees it (T3 Code) switches to its 3D Duo, which
+needs a video of each panel as its framebuffer lies (`helper/<udid>/panel/1|3/stream.avcc`) and touches in those
+coordinates. Until the hub serves these, T3 Code shows a Duo flat and offers no fold buttons.
 
 ## Pointing a device hub client at the hub
 

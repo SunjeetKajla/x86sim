@@ -75,6 +75,7 @@ pub fn command_acts(c: &str, a: &[String]) -> bool {
         "pinch" | "pan2" | "home" | "lock" | "crown" | "openurl" | "app" | "dismiss" | "raw" | "button" | "shake" | "rotate" | "orientation" | "gamepad" | "memwarn" | "pointer" | "gesture" | "appswitcher" | "standby" | "trackpad" => true,
         "launch" | "terminate" | "install" | "uninstall" | "spawn" | "push" | "addmedia" | "install_app_data" | "icloud_sync" => true,
         "stop" | "restart" | "pause" | "resume" | "recover" | "erase" | "upgrade" | "test" | "xctest" | "debug" => true,
+        "fold" => !a.is_empty(),
         "open" => a.first().is_some_and(|u| u.contains(':')),
         "location" | "privacy" | "ui" | "status_bar" | "statusbar" | "pbcopy" | "pbsync" | "keychain" | "locale" | "timezone" | "fidelity" | "env" => !looks,
         "keyboard" | "biometric" | "motion" | "clock" | "bgtask" | "documents" | "docs" | "bluetooth" | "haptics" | "camera" | "arkit" | "nfc" => !looks,

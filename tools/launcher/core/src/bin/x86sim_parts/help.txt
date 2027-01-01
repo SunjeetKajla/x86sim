@@ -190,6 +190,9 @@ Display and input
                        Device > Shake, Rotate Left / Right, set or print the orientation (portrait portraitUpsideDown
                        landscapeLeft landscapeRight faceUp faceDown, or 1-6; another name: exit 2), Simulate Memory
                        Warning
+  fold [closed|half-portrait|half-landscape|open|DEGREES]
+                       iPhone Duo: move the hinge (0 closed .. 180 open) and wait until it is there (from 85 the inner
+                       screen is in use); prints the angle and the screen, as without an argument
   biometric enroll|unenroll|match|nomatch [face|touch|optic] [--wait S]
                        Face ID / Touch ID / Optic ID enrollment and a matching / non-matching attempt. Only a prompt
                        already up hears a match, as on Apple's simulator; --wait: wait up to S seconds for the app's

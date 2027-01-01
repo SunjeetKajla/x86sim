@@ -19,6 +19,9 @@ x86sim ctl simtouch shake                          Device > Shake (UIKit's motio
 x86sim ctl simtouch rotate left|right              Rotate Left / Right (iPhone, iPad)
 x86sim ctl simtouch orientation [name]             set (portrait portraitUpsideDown landscapeLeft landscapeRight
                                               faceUp faceDown) and/or print the device orientation
+x86sim ctl simtouch fold [closed|half-portrait|half-landscape|open|<degrees>]
+                                              iPhone Duo: move the hinge (0 closed .. 180 open) and wait until it is
+                                              there; prints the angle and the screen in use
 x86sim ctl simtouch biometric enroll|unenroll|match|nomatch [face|touch|optic]
                                               Face ID / Touch ID / Optic ID: enrolled, a matching or
                                               non-matching face / finger

@@ -673,19 +673,9 @@ fn call_json(name: &str, a: &Value) -> anyhow::Result<Answer> {
                    "host": x86sim_core::limits::status()?})
         }
         "sim_fold" => {
-            anyhow::ensure!(inst.inner.is_some(), "{} has one screen", inst.name);
-            let pose = match a["pose"].as_str() {
-                Some(k) => Some(x86sim_core::hid::HINGE_POSES.iter().find(|p| p.key == k).ok_or_else(|| anyhow::anyhow!("unknown pose {k}: closed, half-portrait, half-landscape, open"))?),
-                None => None,
-            };
+            let pose = a["pose"].as_str().map(x86sim_core::hid::HingePose::named).transpose()?;
             let deg = pose.map(|p| p.angle).or(a["angle"].as_f64()).unwrap_or(if a["open"].as_bool().unwrap_or(true) { 180.0 } else { 0.0 }).clamp(0.0, 180.0);
-            let ms = a["ms"].as_u64().unwrap_or(600) as u32;
-            let mut hid = x86sim_core::hid::Hid::new(&inst.sock);
-            if let Some(o) = pose.and_then(|p| p.orientation) {
-                hid.orientation(o);
-            }
-            hid.hinge(deg, ms);
-            std::thread::sleep(std::time::Duration::from_millis(ms as u64 + 300));
+            x86sim_core::hid::fold(&inst, deg, pose.and_then(|p| p.orientation), a["ms"].as_u64().unwrap_or(600).min(10_000) as u32)?;
             json!({"phone": inst.name, "hinge": inst.hinge(), "state": inst.hinge().map(x86sim_core::hid::hinge_state), "orientation": inst.orientation(), "screen": if inst.inner_active() { "inner" } else { "outer" }})
         }
         // Inputs 2: the inputs Apple's simulator offers besides touches and keys (host/indigohid)

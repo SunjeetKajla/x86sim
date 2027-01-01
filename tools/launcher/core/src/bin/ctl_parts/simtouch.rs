@@ -4,7 +4,7 @@
 use anyhow::{Context, Result};
 use std::path::Path;
 use std::time::Duration;
-use x86sim_core::{devlife, features, hid::Hid, openurl, prompts, ring};
+use x86sim_core::{devlife, features, hid::{Hid, HingePose}, openurl, prompts, ring};
 
 const USAGE: &str = include_str!("simtouch-usage.txt");
 
@@ -62,6 +62,21 @@ fn run(a: &[String]) -> Result<i32> {
             // (the device's data: a retail device's openurl has its queue in the device, crate::devlife::data)
             let dev = data.parent().unwrap_or(Path::new("."));
             openurl::enqueue(&x86sim_core::devlife::data(dev), &format!("app {}", a[1..].join(" "))).with_context(|| verb.to_string())?;
+            return Ok(0);
+        }
+        "fold" => {
+            let inst = x86sim_core::instance::load(data.parent().unwrap_or(Path::new(".")));
+            anyhow::ensure!(inst.inner.is_some(), "fold: {} has one screen", inst.name);
+            if let Some(to) = a.get(1) {
+                let (deg, orientation) = match to.parse::<f64>() {
+                    Ok(d) if (0.0..=180.0).contains(&d) => (d, None),
+                    Ok(_) => return Err(x86sim_core::exit::fail(2, format!("fold: {to} is not an angle from 0 (closed) to 180 (open)"))),
+                    Err(_) => HingePose::named(to).map(|p| (p.angle, p.orientation)).map_err(|e| x86sim_core::exit::fail(2, format!("fold: {e}, or an angle from 0 to 180")))?,
+                };
+                x86sim_core::hid::fold(&inst, deg, orientation, 600).context(verb.to_string())?;
+            }
+            let deg = inst.hinge().unwrap_or(0.0);
+            println!("{deg} degrees, {}, {} screen", x86sim_core::hid::hinge_state(deg).to_lowercase(), if inst.inner_active() { "inner" } else { "outer" });
             return Ok(0);
         }
         "memwarn" => {

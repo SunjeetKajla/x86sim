@@ -20,7 +20,6 @@ pub mod inspect;
 pub mod mcphttp;
 pub mod netapi;
 pub mod server;
-pub mod servesim;
 pub mod tunnel;
 pub mod video;
 pub mod ws;

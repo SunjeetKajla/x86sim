@@ -47,6 +47,32 @@ pub const HINGE_POSES: [HingePose; 4] = [
     HingePose { key: "open", label: "Open", angle: 180.0, orientation: Some("portrait") },
 ];
 
+impl HingePose {
+    pub fn named(key: &str) -> anyhow::Result<&'static HingePose> {
+        HINGE_POSES.iter().find(|p| p.key == key).ok_or_else(|| anyhow::anyhow!("unknown pose {key}: {}", HINGE_POSES.map(|p| p.key).join(", ")))
+    }
+}
+
+/// Moves a two-screen phone's hinge to `deg` over `ms`, held in `orientation` if given, and returns once it is there
+pub fn fold(inst: &crate::instance::Instance, deg: f64, orientation: Option<&str>, ms: u32) -> anyhow::Result<()> {
+    use anyhow::Context;
+    anyhow::ensure!(inst.inner.is_some(), "{} has one screen", inst.name);
+    let mut hid = Hid::new(&inst.sock);
+    hid.connect().with_context(|| format!("cannot connect to {} (is the device running?)", inst.sock.display()))?;
+    if let Some(o) = orientation {
+        hid.orientation(o);
+    }
+    hid.hinge(deg, ms);
+    // indigohid writes the angle at a move's first step and when it arrives; a busy host stretches the steps between
+    let end = std::time::Instant::now() + hid.time(Duration::from_millis(ms as u64)) * 3 + Duration::from_secs(5);
+    let there = || inst.hinge().is_some_and(|h| (h - deg).abs() < 0.1) && orientation.is_none_or(|o| inst.orientation().as_deref() == Some(o));
+    while !there() {
+        anyhow::ensure!(std::time::Instant::now() < end, "the phone did not reach {deg} degrees{}: it is at {}, {}", orientation.map(|o| format!(", {o}")).unwrap_or_default(), inst.hinge().unwrap_or(0.0), inst.orientation().unwrap_or_default());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
 /// The hinge state CoreMotion names for an angle (host/indigohid's device state: closed at 5 degrees or less, flat from 170)
 pub fn hinge_state(deg: f64) -> &'static str {
     if deg <= 5.0 {
