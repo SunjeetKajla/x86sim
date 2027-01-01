@@ -1011,6 +1011,9 @@ impl Boot {
         for j in self.cfg.var("A64_DROP").split_whitespace().map(str::to_string).chain(f.drop.iter().cloned()) {
             jobs::drop(&mut jobs, &j);
         }
+        // (A64_JOBS=full has chronod already)
+        let later: Vec<String> = f.later.iter().filter(|j| !jobs.contains(j)).cloned().collect();
+        jobs.extend(later.iter().cloned());
         let gone = jobs::keep_shipped(&mut jobs, &self.runtime);
         if !gone.is_empty() {
             info!("not in this {} runtime: {}", self.platform, gone.join(" "));
@@ -1057,6 +1060,13 @@ impl Boot {
         env.insert(crate::applesim::HID_USE.into(), hid.record());
         env.insert(crate::applesim::BRIDGE_USE.into(), bridge.record());
         crate::mksimdevice::make(dev, &jobs, &crate::mksimdevice::Env::of(&env)).map_err(|e| fail(1, format!("x86sim boot: mksimdevice: {e:#}")))?;
+        crate::widgets::forget(dev).map_err(|e| fail(1, format!("x86sim boot: {e:#}")))?;
+        let dir = crate::widgets::later_dir(dev);
+        let _ = std::fs::remove_dir_all(&dir);
+        for j in later.iter().filter(|j| jobs.contains(j)) {
+            let _ = std::fs::create_dir_all(&dir);
+            std::fs::rename(dev.join(format!("LaunchDaemons/{j}.plist")), dir.join(format!("{j}.plist"))).map_err(|e| fail(1, format!("x86sim boot: {j}: {e}")))?;
+        }
         Ok(f)
     }
 

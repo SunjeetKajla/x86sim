@@ -2233,6 +2233,8 @@ An AOT build's progress (`x86sim aot update --json`: one a line; also <cache>/pr
 
 | field | type | present | meaning |
 |---|---|---|---|
+| `auto` | boolean | always | not switched: it comes on when an app needs it |
+| `can_auto` | boolean | always | it can be left to that (`features set ID auto`) |
 | `cost_mb` | integer | always |  |
 | `default` | boolean | always |  |
 | `desc` | string | always |  |

@@ -101,6 +101,7 @@ pub mod hosttools;
 pub mod walk;
 /// Screen compare: a device's screen or a PNG against a baseline, with tolerance, threshold and masks
 pub mod compare;
+pub mod widgets;
 /// the configuration cli/lib/config.sh settles
 pub mod config;
 pub mod hot;

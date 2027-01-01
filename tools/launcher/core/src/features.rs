@@ -15,6 +15,9 @@ pub struct Feature {
     pub tech: String,
     #[serde(default)]
     pub default: bool,
+    /// the kinds of simulator (ios, ...) where, neither switched on nor off, it comes on when an app needs it
+    #[serde(default)]
+    pub auto: Vec<String>,
     #[serde(default)]
     pub jobs: Vec<String>,
     #[serde(default)]
@@ -108,6 +111,11 @@ impl Profile {
     pub fn enabled(&self, id: &str) -> bool {
         self.features.get(id).copied().unwrap_or_else(|| defs().features.iter().find(|f| f.id == id).is_some_and(|f| f.on_by_default(self.retail)))
     }
+
+    /// Neither switched on nor off, where that means "when an app needs it"
+    pub fn auto(&self, f: &Feature, kind: &str) -> bool {
+        !self.retail && !self.features.contains_key(&f.id) && f.auto.iter().any(|k| k == kind)
+    }
 }
 
 pub fn profile_path(device: &Path) -> PathBuf {
@@ -132,6 +140,14 @@ pub fn set(device: &Path, id: &str, on: bool) -> Result<Profile> {
     p.features.insert(id.to_string(), on);
     save(device, &p)?;
     Ok(p)
+}
+
+/// Takes a switch back: on again only when an app needs it, for the features with that (Feature::auto), else the default
+pub fn unset(device: &Path, id: &str) -> Result<()> {
+    check(&[id.to_string()])?;
+    let mut p = load(device);
+    p.features.remove(id);
+    save(device, &p)
 }
 
 /// The features a device must have on (`pool take --needs`): each a known feature id
@@ -169,7 +185,8 @@ pub fn apply_preset(device: &Path, name: &str) -> Result<Profile> {
     let d = defs();
     let Some(ps) = d.presets.get(name) else { bail!("unknown preset {name} (full, lean, minimal)") };
     let mut p = Profile { retail: load(device).retail, ..Default::default() };
-    for f in d.of(p.retail) {
+    // (one that comes on by itself stays unset unless the set names it)
+    for f in d.of(p.retail).filter(|f| p.retail || f.auto.is_empty() || ps.contains_key(&f.id)) {
         p.features.insert(f.id.clone(), ps.get(&f.id).copied().unwrap_or(f.on_by_default(p.retail)));
     }
     save(device, &p)?;
@@ -213,6 +230,10 @@ pub struct FeatureState {
     pub desc: String,
     pub tech: String,
     pub enabled: bool,
+    /// not switched: it comes on when an app needs it
+    pub auto: bool,
+    /// it can be left to that (`features set ID auto`)
+    pub can_auto: bool,
     pub default: bool,
     pub cost_mb: u64,
     pub when: String,
@@ -220,11 +241,13 @@ pub struct FeatureState {
 
 pub fn list(device: &Path) -> Vec<FeatureState> {
     let p = load(device);
-    let retail = p.retail;
+    let (retail, kind) = (p.retail, crate::devctl::platform(device));
     defs()
         .of(retail)
         .map(|f| FeatureState {
             enabled: p.enabled(&f.id),
+            auto: p.auto(f, kind),
+            can_auto: !retail && f.auto.iter().any(|k| k == kind),
             id: f.id.clone(),
             title: f.title.clone(),
             desc: f.retail_desc.clone().filter(|_| retail).unwrap_or_else(|| f.desc.clone()),
