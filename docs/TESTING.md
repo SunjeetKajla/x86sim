@@ -169,7 +169,8 @@ Install your app first (`x86sim install work MyApp.app`). Maestro itself is not 
 x86sim --phone work walk com.example.myapp
 ```
 
-It prints the command that writes the shortest way to the crash as a flow.
+It prints the command that writes the shortest way to the crash as a flow. With `--rules rules.toml` it also checks your
+[rules](reference/AGENT-TOOLS.md#rules) after every tap, and it reports pages nobody can leave.
 [Walking an app](reference/AGENT-TOOLS.md#walking-an-app)
 
 ## Differences from Xcode

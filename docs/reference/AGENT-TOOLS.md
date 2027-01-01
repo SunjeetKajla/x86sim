@@ -313,6 +313,7 @@ x86sim --phone qa walk com.example.app                     # writes com.example.
 x86sim walk show com.example.app.map.json [--mermaid]      # the map as text, or as a flowchart
 x86sim walk route com.example.app.map.json "Export as PDF" -o export.toml
 x86sim --phone qa flow run export.toml                     # goes there again
+x86sim --phone qa walk com.example.app --rules rules.toml  # also checks what must hold after every tap
 ```
 
 - **What it does.** Breadth first from the app's first screen: it scrolls each new screen to its end to list the
@@ -332,7 +333,15 @@ x86sim --phone qa flow run export.toml                     # goes there again
   prints, `x86sim walk route MAP "button:Export as PDF"`, gives the shortest known way there as a [flow](#flows): `flow
   run` repeats the crash and `flow shrink` cuts its steps down. A crash that needs what the walk did earlier (a
   changed setting, a filled list) may not repeat that way.
-- **`walk route MAP NAME`** takes a screen's title or id, or a control's label. An agent that has a map can go to a
+- **Rules.** `--rules FILE` takes a flow's [rules](#rules) and looks at them after every tap. A broken one goes into the map
+  with the control that broke it, the walk continues (each rule is reported where it broke first), and the exit status
+  is 1. `walk route MAP "the rule's name" --rules FILE` gives the way there as a flow that breaks the rule again. After a
+  tap that requests are counted `per`, the walk waits for late ones. A control is tapped once, so what takes two taps
+  (a coupon used twice) is not found this way.
+- **Dead ends.** A screen with no back button and no control that leads anywhere is tried with the two swipes that close a
+  page or a sheet. If neither does, it is reported as a dead end: only starting the app again leads out. This alone does
+  not change the exit status (an app may mean it). iPhone and iPad only.
+- **`walk route MAP NAME`** takes a screen's title or id, a control's label, or a broken rule's name. An agent that has a map can go to a
   screen with it instead of finding its way again.
 
 What it can't tell: two screens with the same title and nearly the same elements are one to it, a control without a

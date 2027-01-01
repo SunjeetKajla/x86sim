@@ -172,13 +172,20 @@ impl Rule {
         if self.when.as_ref().is_some_and(|w| !w.see(s).0) {
             return None;
         }
-        *checked += 1;
         let (good, c) = match &self.body {
             Body::Always(c) | Body::Expect(c) => (true, c),
             Body::Never(c) => (false, c),
             Body::AtMost { .. } => return None, // (not of the screen: Watch::requests)
         };
         let (ok, what) = c.see(s);
+        // scrolled out of sight is not gone
+        if good && !ok && matches!(self.body, Body::Always(_)) {
+            let all = ax::find_all(s, &ax::parse_target(&c.0));
+            if !all.is_empty() && all.iter().all(|e| e.offscreen) {
+                return None;
+            }
+        }
+        *checked += 1;
         (ok != good).then(|| format!("{}{what}", c.1.describe(&c.0) + ": "))
     }
 }
@@ -275,10 +282,23 @@ impl Watch {
         Ok(Watch { rules, app: app.into(), since: crate::now(), captured })
     }
 
-    /// After a step (`act`: what it did): the first rule that is broken and how
-    pub fn step(&mut self, act: Option<&Act>, phone: &mut dyn Eyes) -> Option<(String, String)> {
+    /// The app starts again: what came `after` something is over, and what goes on `until` something begins anew
+    pub fn restart(&mut self) {
+        for r in &mut self.rules {
+            (r.on, r.shown) = (r.rule.after.is_none(), false);
+        }
+    }
+
+    /// Whether `act` is one that requests are counted `per`: they may still be on their way
+    pub fn counts(&self, act: &Act) -> bool {
+        self.rules.iter().any(|r| !r.broken && matches!(&r.rule.body, Body::AtMost { per: Some(p), .. } if p.is(Some(act))))
+    }
+
+    /// After a step (`act`: what it did): the rules it broke, each with how
+    pub fn step(&mut self, act: Option<&Act>, phone: &mut dyn Eyes) -> Vec<(String, String)> {
+        let mut out = vec![];
         if self.rules.is_empty() {
-            return None;
+            return out;
         }
         // (a screen that cannot be read says nothing; nor does another app's)
         let app = self.app.clone();
@@ -316,26 +336,28 @@ impl Watch {
             }
             if let Some(w) = wrong {
                 r.broken = true;
-                return Some((r.rule.name.clone(), w));
+                out.push((r.rule.name.clone(), w));
             }
         }
-        self.requests(phone)
+        out.extend(self.requests(phone));
+        out
     }
 
     /// After the last step: a request too many may come late
-    pub fn end(&mut self, phone: &mut dyn Eyes) -> Option<(String, String)> {
-        let wait = self.rules.iter().filter(|r| matches!(&r.rule.body, Body::AtMost { per, .. } if per.is_none() || r.acts > 0)).map(|r| r.rule.timeout).max()?;
+    pub fn end(&mut self, phone: &mut dyn Eyes) -> Vec<(String, String)> {
+        let Some(wait) = self.rules.iter().filter(|r| !r.broken && matches!(&r.rule.body, Body::AtMost { per, .. } if per.is_none() || r.acts > 0)).map(|r| r.rule.timeout).max() else { return vec![] };
         let end = Instant::now() + wait;
         loop {
             let broken = self.requests(phone);
-            if broken.is_some() || Instant::now() >= end {
+            if !broken.is_empty() || Instant::now() >= end {
                 return broken;
             }
             std::thread::sleep(AGAIN);
         }
     }
 
-    fn requests(&mut self, phone: &mut dyn Eyes) -> Option<(String, String)> {
+    fn requests(&mut self, phone: &mut dyn Eyes) -> Vec<(String, String)> {
+        let mut out = vec![];
         for r in self.rules.iter_mut().filter(|r| !r.broken) {
             let Body::AtMost { n, request, per } = &r.rule.body else { continue };
             let may = n * per.as_ref().map_or(1, |_| r.acts);
@@ -343,10 +365,10 @@ impl Watch {
             r.checked += usize::from(r.acts > 0 || !got.is_empty());
             if got.len() > may {
                 r.broken = true;
-                return Some((r.rule.name.clone(), format!("{} request(s), at most {may} allowed:\n{}", got.len(), got.join("\n"))));
+                out.push((r.rule.name.clone(), format!("{} request(s), at most {may} allowed:\n{}", got.len(), got.join("\n"))));
             }
         }
-        None
+        out
     }
 
     /// At the end of the run, whatever it came to

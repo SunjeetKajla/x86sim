@@ -1,5 +1,36 @@
 {
   "$defs": {
+    "Broken": {
+      "properties": {
+        "control": {
+          "description": "the control's target",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rule": {
+          "description": "the rule's name",
+          "type": "string"
+        },
+        "screen": {
+          "description": "the screen (its id) a control was tapped on; none: the app's start",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "what": {
+          "description": "what was there instead",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule",
+        "what"
+      ],
+      "type": "object"
+    },
     "Control": {
       "properties": {
         "below": {
@@ -97,11 +128,26 @@
     },
     "Screen": {
       "properties": {
+        "back": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Control"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "the button or swipe that leads back, and where it did when the walk took it"
+        },
         "controls": {
           "items": {
             "$ref": "#/$defs/Control"
           },
           "type": "array"
+        },
+        "dead_end": {
+          "description": "nothing leads out of it but starting the app again",
+          "type": "boolean"
         },
         "depth": {
           "description": "taps from the first screen when it was found",
@@ -142,6 +188,13 @@
     "app": {
       "description": "the app's bundle id",
       "type": "string"
+    },
+    "broken": {
+      "description": "the rules that were broken, where it showed",
+      "items": {
+        "$ref": "#/$defs/Broken"
+      },
+      "type": "array"
     },
     "schema": {
       "const": 1,

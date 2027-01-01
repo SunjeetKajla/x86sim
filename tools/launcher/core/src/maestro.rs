@@ -794,7 +794,7 @@ pub fn run(f: &Flow, env: &BTreeMap<String, String>, rules: &[Value], phone: &mu
             fail.error = format!("{app} crashed (new crash record {m}); the step: {}", fail.error);
         }
     }
-    let late = if r.failure.is_none() { r.watch.end(r.phone) } else { None };
+    let late = if r.failure.is_none() { r.watch.end(r.phone).into_iter().next() } else { None };
     if let (Some((name, what)), Some(s)) = (late, r.steps.last_mut()) {
         let error = rules::broken(&name, &what);
         (s.status, s.error, s.screen) = ("failed".into(), Some(error.clone()), Some(r.phone.screen()));
@@ -841,7 +841,7 @@ impl Run<'_> {
         let ms = t.elapsed().as_millis() as u64;
         // (the commands inside one had their own look at the rules)
         if matches!(r, Ok(Did::It(_))) && c.body.is_none() && self.failure.is_none() {
-            if let Some((name, what)) = self.watch.step(self.act.as_ref(), self.phone) {
+            if let Some((name, what)) = self.watch.step(self.act.as_ref(), self.phone).into_iter().next() {
                 let error = rules::broken(&name, &what);
                 self.failure = Some(Failure { step: at + 1, tool: name, kind: "rule".into(), error: error.clone() });
                 self.steps[at].screen = Some(self.phone.screen());

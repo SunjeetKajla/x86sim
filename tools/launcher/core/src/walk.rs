@@ -6,16 +6,19 @@
 //!   given the same file goes on from there.
 //! - What could change or destroy something is left alone ([`DENY`], switches, fields, the system's own alerts), and
 //!   the map says why.
+//! - Rules ([`crate::rules`]) are looked at after every tap; a broken one is noted with its way and the walk goes on.
+//! - A screen nothing leads out of (no control, no back button, no swipe) is a dead end.
 //! - A crash is an edge of the map as any other: the shortest way to it is a flow file ([`Map::flow`]), which
 //!   `x86sim flow run` repeats and `flow shrink` cuts down.
 use crate::ax::{self, After, El, Snapshot};
 use crate::flow::{Flow, Setup};
 use crate::instance::Instance;
 use crate::json::Schema;
+use crate::rules::{self, Act, Eyes, RuleResult, Watch};
 use anyhow::{Context, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -41,6 +44,23 @@ pub struct Map {
     pub app: String,
     /// in the order they were found; the first is the app's first screen
     pub screens: Vec<Screen>,
+    /// the rules that were broken, where it showed
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub broken: Vec<Broken>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Broken {
+    /// the rule's name
+    pub rule: String,
+    /// what was there instead
+    pub what: String,
+    /// the screen (its id) a control was tapped on; none: the app's start
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<String>,
+    /// the control's target
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -54,6 +74,12 @@ pub struct Screen {
     /// what it is recognised by: its elements' roles and labels, digits as #, no values
     pub keys: BTreeSet<String>,
     pub controls: Vec<Control>,
+    /// the button or swipe that leads back, and where it did when the walk took it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back: Option<Control>,
+    /// nothing leads out of it but starting the app again
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dead_end: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -104,18 +130,26 @@ impl Default for Limits {
 }
 
 /// What a walk needs of the app on its phone
-pub trait App {
+pub trait App: Eyes {
     /// The app from its start: its first screen
     fn start(&mut self) -> Result<Snapshot>;
     /// A tap on exactly this control: the screen after it
     fn tap(&mut self, c: &Control) -> Result<Snapshot>;
     /// The screen scrolled down by most of a screen
     fn scroll(&mut self) -> Result<Snapshot>;
+    /// The way out of a page or sheet that no button shows: the `n`th gesture to try, its name and the screen after it
+    fn leave(&mut self, n: usize) -> Option<(&'static str, Snapshot)>;
     /// The app's newest crash record
     fn crash(&mut self) -> Option<String>;
 }
 
 pub struct Device<'a>(pub &'a Instance, pub &'a str);
+
+impl AsRef<Instance> for Device<'_> {
+    fn as_ref(&self) -> &Instance {
+        self.0
+    }
+}
 
 impl Device<'_> {
     /// The screen with this app first of those in front (Vision Pro has several side by side)
@@ -155,6 +189,13 @@ impl App for Device<'_> {
         // an error: nothing here scrolls
         let s = ax::scroll(self.0, "down", 1.1, None, After::Full).ok().and_then(|r| r.screen);
         Ok(self.mine(s.map_or_else(|| ax::snapshot(self.0, ax::SnapOpts::default()), Ok)?))
+    }
+
+    fn leave(&mut self, n: usize) -> Option<(&'static str, Snapshot)> {
+        let (w, h) = ax::snapshot(self.0, ax::SnapOpts::default()).ok()?.screen;
+        let (name, from, to) = *[("swipe from the left edge", (1.0, h * 0.5), (w * 0.9, h * 0.5)), ("pull down", (w * 0.5, h * 0.15), (w * 0.5, h * 0.95))].get(n)?;
+        let s = ax::swipe(self.0, from, to, 250, After::Full).ok()?.screen?;
+        Some((name, self.mine(s)))
     }
 
     fn crash(&mut self) -> Option<String> {
@@ -276,13 +317,18 @@ impl Map {
     }
 
     /// The shortest way from the first screen to what `name` is: a screen by its id or title, else a control by its
-    /// label (the last step taps it)
+    /// label, or a rule to where it was broken (the last step taps the control)
     pub fn route(&self, name: &str) -> Result<Vec<(usize, usize)>> {
         let eq = |a: &str| a.to_lowercase() == name.to_lowercase();
         let screens = self.screens.iter().enumerate().filter(|(_, s)| eq(&s.id) || eq(&s.title)).filter_map(|(i, _)| self.way(0, i));
         let controls = self.screens.iter().enumerate().flat_map(|(i, s)| s.controls.iter().enumerate().map(move |(c, x)| (i, c, x)));
         let taps = controls.filter(|(_, _, x)| eq(&x.target) || x.target.split_once(':').is_some_and(|(_, l)| eq(l))).filter_map(|(i, c, _)| Some([self.way(0, i)?, vec![(i, c)]].concat()));
-        screens.min_by_key(Vec::len).or_else(|| taps.min_by_key(Vec::len)).with_context(|| format!("no way to {name:?} in the map of {} (x86sim walk show lists its screens)", self.app))
+        let broken = self.broken.iter().filter(|b| eq(&b.rule)).filter_map(|b| {
+            let Some(s) = self.index(b.screen.as_ref()?) else { return None };
+            let c = self.screens[s].controls.iter().position(|c| Some(&c.target) == b.control.as_ref())?;
+            Some([self.way(0, s)?, vec![(s, c)]].concat())
+        });
+        screens.min_by_key(Vec::len).or_else(|| taps.min_by_key(Vec::len)).or_else(|| broken.min_by_key(Vec::len)).with_context(|| format!("no way to {name:?} in the map of {} (x86sim walk show lists its screens)", self.app))
     }
 
     /// A route as a flow: the app from its start, then its taps
@@ -305,14 +351,16 @@ impl Map {
         let n = |of: fn(&Outcome) -> bool| self.count(of);
         let (todo, skipped, failed) = (n(|o| *o == Outcome::Todo), n(|o| matches!(o, Outcome::Skipped(_))), n(|o| matches!(o, Outcome::Failed(_))));
         let all: usize = self.screens.iter().map(|s| s.controls.len()).sum();
-        format!("{}: {} screen(s), {} control(s) tapped, {} crash(es); {skipped} left alone, {failed} not reached, {todo} still to do", self.app, self.screens.len(), all - todo - skipped - failed, self.crashes().len())
+        let more = |n: usize, what: &str| if n > 0 { format!(", {n} {what}") } else { String::new() };
+        let (ends, broken) = (more(self.screens.iter().filter(|s| s.dead_end).count(), "dead end(s)"), more(self.broken.len(), "broken rule(s)"));
+        format!("{}: {} screen(s), {} control(s) tapped, {} crash(es){ends}{broken}; {skipped} left alone, {failed} not reached, {todo} still to do", self.app, self.screens.len(), all - todo - skipped - failed, self.crashes().len())
     }
 
     /// For people: each screen with its controls and where they lead
     pub fn text(&self) -> String {
         let mut o = self.summary() + "\n";
         for s in &self.screens {
-            o += &format!("\n{} \"{}\"\n", s.id, s.title);
+            o += &format!("\n{} \"{}\"{}\n", s.id, s.title, if s.dead_end { "  DEAD END: nothing leads out of it" } else { "" });
             for c in &s.controls {
                 let to = match &c.result {
                     Outcome::Screen(id) if *id == s.id => "stays".into(),
@@ -324,6 +372,9 @@ impl Map {
                     Outcome::Todo => "to do".into(),
                 };
                 o += &format!("  {} -> {to}\n", c.target);
+                for b in self.broken.iter().filter(|b| b.screen.as_ref() == Some(&s.id) && b.control.as_ref() == Some(&c.target)) {
+                    o += &format!("    BROKEN {}: {}\n", b.rule, b.what.lines().next().unwrap_or(""));
+                }
             }
         }
         o
@@ -337,7 +388,7 @@ impl Map {
         };
         let mut o = "flowchart LR\n".to_string();
         for s in &self.screens {
-            o += &format!("  {}[\"{}\"]\n", s.id, q(&s.title));
+            o += &format!("  {}[\"{}{}\"]\n", s.id, q(&s.title), if s.dead_end { " (dead end)" } else { "" });
         }
         // one arrow for all the controls of a screen that lead to one place
         let mut ways: Vec<(&str, String, &str, usize)> = vec![];
@@ -376,21 +427,88 @@ struct Walk<'a> {
     lim: &'a Limits,
     /// the control that leads back from the screen that is up now
     back: Option<Control>,
+    watch: Watch,
+    /// a phone or tablet: a page can be swiped away
+    swipes: bool,
 }
 
 impl Walk<'_> {
+    /// The app from its start
+    fn start(&mut self) -> Result<Snapshot> {
+        let s = self.app.start()?;
+        self.watch.restart();
+        self.rules(None);
+        Ok(s)
+    }
+
+    /// A tap on a control of screen `on`
+    fn tap(&mut self, on: usize, c: &Control) -> Result<Snapshot> {
+        let s = self.app.tap(c)?;
+        self.rules(Some((on, c)));
+        Ok(s)
+    }
+
+    /// Looks at the rules after a tap (none: the app's start) and notes those it broke
+    fn rules(&mut self, by: Option<(usize, &Control)>) {
+        let act = by.map(|(_, c)| Act::new("tap", &c.target));
+        let mut hit = self.watch.step(act.as_ref(), self.app);
+        if act.is_some_and(|a| self.watch.counts(&a)) {
+            hit.extend(self.watch.end(self.app));
+        }
+        for (rule, what) in hit {
+            let b = Broken { rule, what, screen: by.map(|(s, _)| self.map.screens[s].id.clone()), control: by.map(|(_, c)| c.target.clone()) };
+            if !self.map.broken.iter().any(|x| (&x.rule, &x.screen, &x.control) == (&b.rule, &b.screen, &b.control)) {
+                self.map.broken.push(b);
+            }
+        }
+    }
+
+    /// Whether nothing leads out of a screen as far as its controls say: each was tried, or is no button
+    fn closed(&self, s: usize) -> bool {
+        let s = &self.map.screens[s];
+        let stays = |c: &Control| match &c.result {
+            Outcome::Screen(id) => *id == s.id,
+            Outcome::App(_) | Outcome::Crash(_) => true,
+            Outcome::Skipped(w) => matches!(w.as_str(), "disabled" | "not a button"),
+            Outcome::Todo | Outcome::Failed(_) => false,
+        };
+        s.depth > 0 && s.back.is_none() && !s.dead_end && s.controls.iter().all(stays)
+    }
+
+    /// Tries the swipes on a screen no control leads out of: one may, else it is a dead end
+    fn leave(&mut self, at: Option<usize>, s: usize) -> Result<Option<usize>> {
+        if !self.go(at, s)? {
+            return Ok(None);
+        }
+        for n in 0.. {
+            let Some((name, snap)) = self.app.leave(n) else { break };
+            let to = self.arrive(snap, self.map.screens[s].depth + 1, name)?;
+            if let Some(t) = to.filter(|t| *t != s) {
+                self.map.screens[s].back = Some(Control { target: name.into(), result: Outcome::Screen(self.map.screens[t].id.clone()), ..Default::default() });
+            }
+            if to != Some(s) {
+                return Ok(to);
+            }
+        }
+        self.map.screens[s].dead_end = true;
+        Ok(Some(s))
+    }
+
     /// The screen a snapshot shows, added when it is new (then read to its end); None: the app is not in front
     fn arrive(&mut self, s: Snapshot, depth: usize, by: &str) -> Result<Option<usize>> {
         if !s.front.iter().any(|f| *f == self.map.app) {
             return Ok(None);
         }
         self.back = parts(&s).find(|e| is_back(e) && !e.covered).and_then(target).map(|target| Control { target, ..Default::default() });
+        self.swipes = matches!(s.platform.as_str(), "ios" | "");
         if let Some(i) = self.map.known(&s) {
+            let back = &mut self.map.screens[i].back;
+            *back = back.take().or_else(|| self.back.clone());
             return Ok(Some(i));
         }
         let t = title(&s);
         let title = if t.is_empty() { by.split_once(':').map_or(by, |x| x.1) } else { t };
-        let mut new = Screen { id: format!("s{}", self.map.screens.len() + 1), title: title.into(), depth, keys: keys(&s), controls: vec![] };
+        let mut new = Screen { id: format!("s{}", self.map.screens.len() + 1), title: title.into(), depth, keys: keys(&s), back: self.back.clone(), ..Default::default() };
         self.controls(&mut new, &s, false);
         // (an alert is all there; so is what doesn't move)
         for _ in 0..if s.overlay { 0 } else { SCROLLS } {
@@ -425,17 +543,21 @@ impl Walk<'_> {
                 return Ok(true);
             }
             let step = self.map.way(now, to).filter(|w| w.len() == 1).map(|w| self.map.screens[w[0].0].controls[w[0].1].clone());
+            let back = step.is_none();
             let Some(c) = step.or(self.back.clone()) else { break };
-            at = match self.app.tap(&c) {
+            at = match self.tap(now, &c) {
                 Ok(s) => self.arrive(s, self.map.screens[now].depth + 1, &c.target)?,
                 Err(_) => break,
             };
+            if let Some(to) = at.filter(|_| back) {
+                self.map.screens[now].back = Some(Control { result: Outcome::Screen(self.map.screens[to].id.clone()), ..c });
+            }
         }
-        let s = self.app.start()?;
+        let s = self.start()?;
         let Some(mut now) = self.arrive(s, 0, "start")? else { return Ok(false) };
         for (s, c) in self.map.way(now, to).unwrap_or_default() {
             let c = self.map.screens[s].controls[c].clone();
-            let Ok(snap) = self.app.tap(&c) else { return Ok(false) };
+            let Ok(snap) = self.tap(s, &c) else { return Ok(false) };
             match self.arrive(snap, self.map.screens[s].depth + 1, &c.target)? {
                 Some(n) => now = n,
                 None => return Ok(false),
@@ -446,49 +568,73 @@ impl Walk<'_> {
 }
 
 /// Walks the app until everything within the limits was tried. `save` gets the map after every tap; `say` a line of
-/// what came of it.
-pub fn walk(map: &mut Map, app: &mut dyn App, lim: &Limits, save: &mut dyn FnMut(&Map) -> Result<()>, say: &mut dyn FnMut(&str)) -> Result<()> {
-    let end = Instant::now() + lim.time;
-    let mut w = Walk { map, app, lim, back: None };
-    let first = w.app.start()?;
-    let mut at = w.arrive(first, 0, "start")?;
-    anyhow::ensure!(at.is_some(), "{} is not in front after its launch", w.map.app);
-    save(w.map)?;
-    while w.map.screens.len() < lim.screens && Instant::now() < end {
-        // what no screen has tried comes first: a sidebar or tab bar is on every page
-        let tried: BTreeSet<_> = w.map.screens.iter().flat_map(|s| &s.controls).filter(|c| matches!(c.result, Outcome::Screen(_))).map(|c| &c.target).collect();
-        let todo = |s: &Screen, new| s.controls.iter().position(|c| c.result == Outcome::Todo && !(new && tried.contains(&c.target)));
-        let next = |new| w.map.screens.iter().enumerate().filter(|(_, s)| s.depth < lim.depth).find_map(|(i, s)| Some((i, todo(s, new)?)));
-        let Some((s, c)) = next(true).or_else(|| next(false)) else { break };
-        if !w.go(at.take(), s)? {
-            for c in w.map.screens[s].controls.iter_mut().filter(|c| c.result == Outcome::Todo) {
-                c.result = Outcome::Failed("its screen did not come up again".into());
-            }
-            save(w.map)?;
-            continue;
-        }
-        let ctl = w.map.screens[s].controls[c].clone();
-        let mark = w.app.crash();
-        let r = w.app.tap(&ctl);
-        let crash = w.app.crash().filter(|c| mark.as_ref() != Some(c));
-        let result = match (crash, r) {
-            (Some(c), _) => Outcome::Crash(c),
-            (None, Err(e)) => Outcome::Failed(format!("{e:#}").lines().next().unwrap_or("").into()),
-            (None, Ok(snap)) => {
-                let front = snap.front.first().cloned().unwrap_or_default();
-                at = w.arrive(snap, w.map.screens[s].depth + 1, &ctl.target)?;
-                at.map_or(Outcome::App(front), |i| Outcome::Screen(w.map.screens[i].id.clone()))
-            }
-        };
-        let to = match &result {
-            Outcome::Screen(id) => w.map.index(id).map_or(String::new(), |i| format!("{id} \"{}\"", w.map.screens[i].title)),
-            r => serde_json::to_string(r)?,
-        };
-        say(&format!("{} \"{}\"  {} -> {to}", w.map.screens[s].id, w.map.screens[s].title, ctl.target));
-        w.map.screens[s].controls[c].result = result;
+/// what came of it. Answers how each of the `rules` came out.
+pub fn walk(map: &mut Map, app: &mut dyn App, lim: &Limits, rules: &[Value], save: &mut dyn FnMut(&Map) -> Result<()>, say: &mut dyn FnMut(&str)) -> Result<Vec<RuleResult>> {
+    let watch = Watch::start(rules::parse(rules)?, &map.app, app)?;
+    let mut w = Walk { map, app, lim, back: None, watch, swipes: false };
+    let r = w.all(save, say);
+    let rules = w.watch.finish(w.app);
+    r.map(|()| rules)
+}
+
+impl Walk<'_> {
+    fn all(&mut self, save: &mut dyn FnMut(&Map) -> Result<()>, say: &mut dyn FnMut(&str)) -> Result<()> {
+        let (lim, w) = (self.lim, self);
+        let end = Instant::now() + lim.time;
+        let mut told = w.map.broken.len();
+        let first = w.start()?;
+        let mut at = w.arrive(first, 0, "start")?;
+        anyhow::ensure!(at.is_some(), "{} is not in front after its launch", w.map.app);
         save(w.map)?;
+        while w.map.screens.len() < lim.screens && Instant::now() < end {
+            // what no screen has tried comes first: a sidebar or tab bar is on every page
+            let tried: BTreeSet<_> = w.map.screens.iter().flat_map(|s| &s.controls).filter(|c| matches!(c.result, Outcome::Screen(_))).map(|c| &c.target).collect();
+            let todo = |s: &Screen, new| s.controls.iter().position(|c| c.result == Outcome::Todo && !(new && tried.contains(&c.target)));
+            let next = |new| w.map.screens.iter().enumerate().filter(|(_, s)| s.depth < lim.depth).find_map(|(i, s)| Some((i, todo(s, new)?)));
+            let Some((s, c)) = next(true).or_else(|| next(false)) else { break };
+            if !w.go(at.take(), s)? {
+                for c in w.map.screens[s].controls.iter_mut().filter(|c| c.result == Outcome::Todo) {
+                    c.result = Outcome::Failed("its screen did not come up again".into());
+                }
+                save(w.map)?;
+                continue;
+            }
+            let ctl = w.map.screens[s].controls[c].clone();
+            let mark = w.app.crash();
+            let r = w.tap(s, &ctl);
+            let crash = w.app.crash().filter(|c| mark.as_ref() != Some(c));
+            let result = match (crash, r) {
+                (Some(c), _) => Outcome::Crash(c),
+                (None, Err(e)) => Outcome::Failed(format!("{e:#}").lines().next().unwrap_or("").into()),
+                (None, Ok(snap)) => {
+                    let front = snap.front.first().cloned().unwrap_or_default();
+                    at = w.arrive(snap, w.map.screens[s].depth + 1, &ctl.target)?;
+                    at.map_or(Outcome::App(front), |i| Outcome::Screen(w.map.screens[i].id.clone()))
+                }
+            };
+            let to = match &result {
+                Outcome::Screen(id) => w.map.index(id).map_or(String::new(), |i| format!("{id} \"{}\"", w.map.screens[i].title)),
+                r => serde_json::to_string(r)?,
+            };
+            say(&format!("{} \"{}\"  {} -> {to}", w.map.screens[s].id, w.map.screens[s].title, ctl.target));
+            w.map.screens[s].controls[c].result = result;
+            for b in &w.map.broken[told..] {
+                say(&format!("  rule {:?} is broken: {}", b.rule, b.what.lines().next().unwrap_or("")));
+            }
+            told = w.map.broken.len();
+            save(w.map)?;
+        }
+        for s in 0..w.map.screens.len() {
+            if w.swipes && w.closed(s) && Instant::now() < end {
+                at = w.leave(at, s)?;
+                if w.map.screens[s].dead_end {
+                    say(&format!("{} \"{}\"  is a dead end: nothing leads out of it", w.map.screens[s].id, w.map.screens[s].title));
+                }
+                save(w.map)?;
+            }
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -528,6 +674,18 @@ mod tests {
         }
     }
 
+    impl Eyes for Fake {
+        fn look(&mut self) -> Result<Snapshot> {
+            Ok(self.screen())
+        }
+        fn requests(&mut self, _: &str, _: &str, _: f64) -> Vec<String> {
+            vec![]
+        }
+        fn capture(&mut self, _: &str, _: bool) -> Result<bool> {
+            Ok(true)
+        }
+    }
+
     impl App for Fake {
         fn start(&mut self) -> Result<Snapshot> {
             self.at = 0;
@@ -550,13 +708,20 @@ mod tests {
         fn scroll(&mut self) -> Result<Snapshot> {
             Ok(self.screen())
         }
+        /// Only the page "Sheet" can be pulled down
+        fn leave(&mut self, n: usize) -> Option<(&'static str, Snapshot)> {
+            if n == 1 && self.screens[self.at].0 == "Sheet" {
+                self.at = 0;
+            }
+            Some((["edge", "pull down"].get(n)?, self.screen()))
+        }
         fn crash(&mut self) -> Option<String> {
             (self.crashes > 0).then(|| format!("crash-{}", self.crashes))
         }
     }
 
     fn walked(map: &mut Map, app: &mut Fake, lim: &Limits) {
-        walk(map, app, lim, &mut |_| Ok(()), &mut |_| {}).unwrap();
+        walk(map, app, lim, &[], &mut |_| Ok(()), &mut |_| {}).unwrap();
     }
 
     fn result(m: &Map, screen: &str, target: &str) -> Outcome {
@@ -583,6 +748,25 @@ mod tests {
         assert_eq!(m.route("About").unwrap().len(), 2);
         assert!(m.route("Nowhere").is_err());
         assert!(m.mermaid().contains("s1 -->|\"News\"| s3") && m.mermaid().contains("((\"crash\"))"));
+    }
+
+    #[test]
+    fn notes_broken_rules_and_dead_ends() {
+        let (mut m, mut app) = (Map { app: "com.fake".into(), ..Default::default() }, Fake::new());
+        app.screens[0].1.extend([("button", "Trap", "Trap"), ("button", "Sheet", "Sheet")]);
+        app.screens.extend([("Trap", vec![]), ("Sheet", vec![])]);
+        let rules = [json!({"name": "no trap", "never": "heading:Trap"}), json!({"name": "no story", "never": "heading:Story"}), json!({"name": "no gold", "never": "heading:Gold"})];
+        let r = walk(&mut m, &mut app, &Limits::default(), &rules, &mut |_| Ok(()), &mut |_| {}).unwrap();
+        assert_eq!(r.iter().map(|r| r.status.as_str()).collect::<Vec<_>>(), ["broken", "broken", "held"]);
+        // each where it showed first, and the walk went on
+        assert_eq!(m.broken.iter().map(|b| (b.rule.as_str(), b.control.as_deref().unwrap())).collect::<Vec<_>>(), [("no trap", "button:Trap"), ("no story", "button:Story 1")]);
+        assert_eq!(m.flow("x", &m.route("no story").unwrap()).steps, [json!({"tap": "button:News"}), json!({"tap": "button:Story 1"})]);
+        assert_eq!(m.count(|o| *o == Outcome::Todo), 0);
+        // a back button, a tab or a swipe is a way out
+        assert_eq!(m.screens.iter().filter(|s| s.dead_end).map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Trap"]);
+        let back = |t: &str| m.screens.iter().find(|s| s.title == t).unwrap().back.as_ref().map(|b| b.target.as_str());
+        assert_eq!((back("Sheet"), back("Story"), back("Me")), (Some("pull down"), Some("button:Back"), None));
+        assert!(m.text().contains("BROKEN no story") && m.text().contains("DEAD END") && m.mermaid().contains("Trap (dead end)"));
     }
 
     #[test]

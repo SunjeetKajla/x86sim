@@ -1039,8 +1039,18 @@ An app's screens and the ways between them (`x86sim walk --json`, the map file)
 | field | type | present | meaning |
 |---|---|---|---|
 | `app` | string | always | the app's bundle id |
+| `broken` | [Broken] | optional | the rules that were broken, where it showed |
 | `schema` | 1 | always | the layout version of this JSON |
 | `screens` | [Screen] | always | in the order they were found; the first is the app's first screen |
+
+`Broken`
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `control` | string | optional | the control's target |
+| `rule` | string | always | the rule's name |
+| `screen` | string | optional | the screen (its id) a control was tapped on; none: the app's start |
+| `what` | string | always | what was there instead |
 
 `Control`
 
@@ -1056,7 +1066,9 @@ An app's screens and the ways between them (`x86sim walk --json`, the map file)
 
 | field | type | present | meaning |
 |---|---|---|---|
+| `back` | Control | optional | the button or swipe that leads back, and where it did when the walk took it |
 | `controls` | [Control] | always |  |
+| `dead_end` | boolean | optional | nothing leads out of it but starting the app again |
 | `depth` | integer | always | taps from the first screen when it was found |
 | `id` | string | always | s1, s2, ... |
 | `keys` | [string] | always | what it is recognised by: its elements' roles and labels, digits as #, no values |

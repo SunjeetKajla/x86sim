@@ -539,7 +539,7 @@ pub fn run(flow: &Flow, keep: Option<&[usize]>, phone: &mut dyn Phone) -> Report
         let ms = t.elapsed().as_millis() as u64;
         let crashed = app.and_then(|a| phone.crash_mark(a).filter(|m| mark0.as_ref() != Some(&Some(m.clone()))));
         let step = s.label.clone().unwrap_or_else(|| s.line());
-        let broken = if res.is_ok() && crashed.is_none() { watch.step(Some(&Act::of(s)), phone).or_else(|| if k + 1 == chosen.len() { watch.end(phone) } else { None }) } else { None };
+        let broken = if res.is_ok() && crashed.is_none() { watch.step(Some(&Act::of(s)), phone).into_iter().next().or_else(|| if k + 1 == chosen.len() { watch.end(phone).into_iter().next() } else { None }) } else { None };
         let mut tool = s.tool.as_str();
         let err = match (&res, &crashed) {
             (_, Some(m)) => Some(("crash", format!("{} crashed (new crash record {m}){}", app.unwrap_or(""), res.as_ref().err().map(|e| format!("; the step: {e:#}")).unwrap_or_default()))),
