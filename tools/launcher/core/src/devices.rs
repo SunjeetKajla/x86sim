@@ -23,6 +23,8 @@ pub struct Model {
     pub scale: String,
     #[serde(default = "ios")]
     pub platform: String,
+    /// the oldest runtime version it runs
+    pub min: String,
 }
 
 fn ios() -> String {

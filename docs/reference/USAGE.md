@@ -89,6 +89,10 @@ running; `x86sim serve stop` stops the hub.
 keeps pointed at itself, so updates do not break it:
 `ln -s ~/.local/share/x86sim/x86sim.AppImage ~/.local/bin/x86sim`.
 
+Scripts and tools written for a Mac can keep calling `xcrun simctl`: with `~/.local/share/x86sim-dev/bin` (from
+`x86sim dev setup`) first on `PATH`, `xcrun simctl create | boot | install | launch | io | spawn | ...` acts on x86Sim's
+devices with simctl's arguments, output and exit statuses ([PARITY.md](../PARITY.md#simctl-commands)).
+
 ```sh
 x86sim update --check --json                  # AppImage only: exit 3 when a newer release is available
 x86sim update                                 # install it; lists the phones to restart and the images to build

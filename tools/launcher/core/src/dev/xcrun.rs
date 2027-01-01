@@ -1,12 +1,12 @@
 //! xcrun on Linux: SDK paths and versions from the Darwin SDK bundle, Xcode's tools mapped to the toolchain's (clang
-//! with an Apple target, LLVM's binutils, the SDK's ld64.lld), `simctl list` from x86Sim's devices, `xcresulttool`
+//! with an Apple target, LLVM's binutils, the SDK's ld64.lld), `simctl` on x86Sim's devices (simctl.rs), `xcresulttool`
 //! Apple's own (x86sim xcresulttool). What it answers depends on whose PATH dir it is found in, as the fork's xcruns
 //! did (the tests below list each one's answers):
 //!
 //! - `xcrun` (x86Sim's bin dir, the flutter and rust shim dirs): users, CI, Swift Build script phases, Flutter,
-//!   xcbuild, CocoaPods and cargo. simctl lists the devices (fastlane scan picks its destination there), boot /
-//!   shutdown answer done; $SDKROOT picks the SDK; --find / tools go to the flutter shims, then llvm-NAME, then NAME;
-//!   clang gets the SDK's -target and -isysroot; codesign does nothing (xtool signs the app).
+//!   xcbuild, CocoaPods and cargo. $SDKROOT picks the SDK; --find / tools go to the flutter shims, then the tools setup
+//!   put into the SDK's platform (actool, ibtool, momc, ...), then llvm-NAME, then NAME; clang and swiftc get the SDK's
+//!   target and path; codesign does nothing (xtool signs the app).
 //! - `xcrun@carthage`: Carthage. xcodebuild is the stand-in, swift / dwarfdump / rm the system's, `simctl list` one
 //!   simulator per simulator SDK (Carthage wants a UUID per platform); everything else as xcrun@dotnet.
 //! - `xcrun@dotnet`: the .NET iOS SDK's MSBuild tasks. actool / ibtool (xml1 answers made from their text), clang with
@@ -37,7 +37,7 @@ enum Do {
     Xml1(PathBuf, Vec<String>),
     /// a tool of this process
     Tool(&'static str, Vec<String>),
-    /// `simctl list` of x86Sim's devices (and boot / shutdown)
+    /// simctl on x86Sim's devices (dev::simctl)
     Simctl(Vec<String>),
     /// Carthage's `simctl list`: one simulator per simulator SDK
     SdkSimulators,
@@ -64,7 +64,8 @@ impl Look for Host {
         tools::shim_path(&dir, file)
     }
     fn which(&self, name: &str) -> Option<PathBuf> {
-        crate::fsx::which(name)
+        // (swiftc where setup put the toolchain, when PATH has none)
+        crate::fsx::which(name).or_else(|| super::which(name))
     }
     fn version(&self, f: &Path) -> Option<String> {
         if f.extension().is_some_and(|e| e == "json") {
@@ -149,7 +150,9 @@ fn exec_do(d: Do) -> Result<i32> {
         }
         Do::Status(c) => Ok(c),
         Do::Exec(p, a) => {
-            let e = Command::new(&p).args(&a).exec();
+            // (swiftc with the toolchain's environment: its frontend may be x86Sim's)
+            let mut c = if p.ends_with("swiftc") { super::command(&p) } else { Command::new(&p) };
+            let e = c.args(&a).exec();
             eprintln!("xcrun: {}: {e}", p.display());
             // (the shell's exec: 2 for a word it takes as an option, 127 for a program it can't run)
             Ok(if p.to_string_lossy().starts_with('-') { 2 } else { 127 })
@@ -164,7 +167,8 @@ fn exec_do(d: Do) -> Result<i32> {
             let t = tools::find(name).with_context(|| format!("no tool {name}"))?;
             (t.run)(a.into_iter().map(OsString::from).collect())
         }
-        Do::Simctl(a) => simctl(&a),
+        // (its errors as they are: simctl's have no `xcrun:` before them)
+        Do::Simctl(a) => Ok(crate::exit::report(super::simctl::run(&a))),
         Do::SdkSimulators => sdk_simulators(),
     }
 }
@@ -215,6 +219,11 @@ fn general(args: &[String], l: &dyn Look) -> Do {
     let libtool = || l.which(&bundle.join("toolset/bin/llvm-lib").to_string_lossy()).or_else(|| l.which("llvm-libtool-darwin"));
     // LLVM's lipo: the SDK toolset's, so a host without LLVM still runs CocoaPods' `lipo -remove`
     let lipo = || l.which(&bundle.join("toolset/bin/lipo").to_string_lossy()).or_else(|| l.which("llvm-lipo"));
+    // the tools setup installs into each platform of the SDK (Place::SdkPlatforms)
+    let platform_tool = |sdk: &str, n: &str| {
+        let dir = super::platform::of_sdk(sdk).map_or("iPhoneOS", |p| p.dir);
+        l.which(&platform_dir(&bundle, dir).join("Developer/usr/bin").join(n).to_string_lossy())
+    };
     // xcrun reads all its options before it acts: `--show-sdk-path --sdk iphonesimulator` (Dart's objective_c hook)
     // names the simulator SDK as `--sdk iphonesimulator --show-sdk-path` does
     let (mut rest, mut action, mut find) = (vec![], None::<&str>, None::<String>);
@@ -225,7 +234,12 @@ fn general(args: &[String], l: &dyn Look) -> Do {
             "--version" => return Do::Out("xcrun version 71.".into(), 0),
             "--show-sdk-path" | "--show-sdk-version" | "--show-sdk-platform-version" => action = Some(a.as_str()),
             "--find" | "-f" => find = Some(it.next().cloned().unwrap_or_default()),
-            _ => rest.push(a.clone()),
+            a if a.starts_with('-') => {}
+            // the tool: what follows is its own (`xcrun clang --version`)
+            _ => {
+                rest.push(a.clone());
+                rest.extend(it.by_ref().cloned());
+            }
         }
     }
     match action {
@@ -250,7 +264,7 @@ fn general(args: &[String], l: &dyn Look) -> Do {
             "lipo" => lipo(),
             _ => None,
         };
-        return match found.or_else(|| l.shim(&n)).or_else(|| l.which(&format!("llvm-{n}"))).or_else(|| l.which(&n)) {
+        return match found.or_else(|| l.shim(&n)).or_else(|| platform_tool(&sdk, &n)).or_else(|| l.which(&format!("llvm-{n}"))).or_else(|| l.which(&n)) {
             Some(p) => Do::Out(p.display().to_string(), 0),
             None => Do::Status(1),
         };
@@ -271,10 +285,32 @@ fn general(args: &[String], l: &dyn Look) -> Do {
             a.extend(rest.iter().cloned());
             Do::Exec(if tool.ends_with("++") { clangxx() } else { clang() }, a)
         }
+        "swiftc" => {
+            // as clang: a Linux swiftc builds for Linux unless told. -target takes the SDK's version, or Swift assumes
+            // the platform's oldest
+            let has = |names: &[&str]| rest.iter().any(|x| names.contains(&x.as_str()));
+            let p = super::platform::of_sdk(&sdk);
+            let mut a = vec![];
+            if !has(&["-target"]) {
+                let (os, env) = p.map_or(("ios", ""), |p| (p.os, if p.sim { "-simulator" } else { "" }));
+                let v = l.version(&path_of(&sdk).join("SDKSettings.json")).unwrap_or_default();
+                a.extend(["-target".to_string(), format!("arm64-apple-{os}{v}{env}")]);
+            }
+            if !has(&["-sdk"]) {
+                a.extend(["-sdk".to_string(), path_of(&sdk).display().to_string()]);
+            }
+            // the Apple platforms' Swift modules come with the SDK, not with the Linux toolchain
+            let res = bundle.join("Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift");
+            if !has(&["-resource-dir"]) {
+                a.extend(["-resource-dir".to_string(), res.display().to_string()]);
+            }
+            a.extend(rest.iter().cloned());
+            Do::Exec(l.which("swiftc").unwrap_or_else(|| "swiftc".into()), a)
+        }
         "codesign" => Do::Status(0),
         "libtool" if libtool().is_some() => Do::Exec(libtool().unwrap_or_default(), rest.to_vec()),
         "lipo" if lipo().is_some() => Do::Exec(lipo().unwrap_or_default(), rest.to_vec()),
-        t => match l.shim(t).or_else(|| l.which(&format!("llvm-{}", t.replace('_', "-")))) {
+        t => match l.shim(t).or_else(|| platform_tool(&sdk, t)).or_else(|| l.which(&format!("llvm-{}", t.replace('_', "-")))) {
             Some(p) => Do::Exec(p, rest.to_vec()),
             None => Do::Exec(t.into(), rest.to_vec()),
         },
@@ -416,7 +452,7 @@ fn sdk_simulators() -> Result<i32> {
     let mut devices = IndexMap::new();
     for s in super::xcodebuild::sdks() {
         if let Some((_, os, dev)) = names.iter().find(|n| n.0 == s.platform) {
-            let key = runtime_id(os, &s.sdk_version);
+            let key = format!("com.apple.CoreSimulator.SimRuntime.{os}-{}", s.sdk_version.replace('.', "-"));
             let udid = crate::mksimdevice::uuid5_url(format!("x86sim:{key}").as_bytes());
             devices.insert(key, vec![SdkSimulator { name: format!("x86Sim {dev}"), udid, is_available: true, state: "Shutdown" }]);
         }
@@ -558,149 +594,6 @@ fn dotnet(args: &[String], l: &dyn Look) -> Do {
 
 // ------------------------------------------------------------------------------------------------ simctl
 
-/// A device as Apple's simctl lists it (its keys, Xcode 27.2; not dataPathSize / logPathSize)
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SimDevice {
-    /// the device's data folder; its parent holds device.plist (simdevice::sync_device_plist), as on a Mac
-    data_path: String,
-    log_path: String,
-    udid: String,
-    is_available: bool,
-    device_type_identifier: String,
-    state: &'static str,
-    name: String,
-}
-
-/// A listed device: its simctl_rows row, UDID (the folder when it has none), state, data and log folders
-struct Listed {
-    row: [String; 5],
-    udid: String,
-    state: crate::simdevice::State,
-    data: String,
-    logs: String,
-}
-
-/// Each row's device, its state now; its device.plist brought up to date
-fn listed(rows: Vec<[String; 5]>) -> Vec<Listed> {
-    let scan = crate::simdevice::Scan::now();
-    rows.into_iter()
-        .map(|row| {
-            let inst = crate::instance::by_id(&row[1]);
-            let state = inst.as_ref().map_or(crate::simdevice::State::Shutdown, |i| scan.state(&i.dir));
-            if let Some(i) = &inst {
-                let _ = crate::simdevice::sync_device_plist(i, state);
-            }
-            let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()).display().to_string();
-            Listed {
-                udid: inst.as_ref().map(|i| i.udid.clone()).filter(|u| !u.is_empty()).unwrap_or_else(|| row[1].clone()),
-                data: inst.as_ref().map(|i| abs(&i.dir.join("data"))).unwrap_or_default(),
-                logs: inst.as_ref().map(|i| abs(&i.log_dir)).unwrap_or_default(),
-                state,
-                row,
-            }
-        })
-        .collect()
-}
-
-#[derive(Serialize)]
-struct SimRuntime {
-    name: String,
-    version: String,
-    #[serde(rename = "isAvailable")]
-    is_available: bool,
-    identifier: String,
-}
-
-#[derive(Serialize, Default)]
-struct SimList {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    devices: Option<IndexMap<String, Vec<SimDevice>>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    runtimes: Option<Vec<SimRuntime>>,
-}
-
-fn runtime_id(os: &str, ver: &str) -> String {
-    format!("com.apple.CoreSimulator.SimRuntime.{os}-{}", ver.replace('.', "-"))
-}
-
-fn simctl_rows(devices: Vec<[String; 6]>) -> Vec<[String; 5]> {
-    // (name, folder, model, os, version): every `x86sim device list` row with a known runtime and screen
-    devices
-        .into_iter()
-        .filter(|[_, _, screen, _, ver, name]| !name.trim().is_empty() && ver != "?" && screen.split_once('x').is_some_and(|(w, h)| !w.is_empty() && !h.is_empty()))
-        .map(|[d, model, _, plat, ver, name]| [name, d, model, plat, ver])
-        .collect()
-}
-
-/// `xcrun simctl list [devices|runtimes] [-j]`: x86Sim's devices as simulators, each named as the device, with its
-/// UDID, state (Booted, Booting, Shutdown), data and log folders and Apple's device type identifier; boot / shutdown /
-/// bootstatus answer done (xcodebuild boots a destination for a run)
-fn simctl(args: &[String]) -> Result<i32> {
-    let j = args.iter().any(|a| a == "-j" || a == "--json");
-    let args: Vec<&str> = args.iter().map(String::as_str).filter(|a| !matches!(*a, "-j" | "--json")).collect();
-    if args.first() != Some(&"list") {
-        if matches!(args.first(), Some(&("boot" | "shutdown" | "bootstatus"))) {
-            return Ok(0);
-        }
-        eprintln!("xcrun simctl {}: not on Linux (use x86sim for the phones)", args.join(" "));
-        return Ok(1);
-    }
-    let what = args.get(1).copied().unwrap_or("");
-    let ps = simctl_rows(crate::devices::list());
-    let mut runtimes: Vec<(String, String)> = ps.iter().map(|p| (p[3].clone(), p[4].clone())).collect();
-    let ds = if matches!(what, "" | "devices") { listed(ps) } else { vec![] };
-    runtimes.sort();
-    runtimes.dedup();
-    if j {
-        let mut out = SimList::default();
-        if matches!(what, "" | "devices") {
-            out.devices = Some(
-                runtimes
-                    .iter()
-                    .map(|(o, v)| {
-                        let devs = ds
-                            .iter()
-                            .filter(|d| (&d.row[3], &d.row[4]) == (o, v))
-                            .map(|d| SimDevice {
-                                data_path: d.data.clone(),
-                                log_path: d.logs.clone(),
-                                udid: d.udid.clone(),
-                                is_available: true,
-                                device_type_identifier: crate::simdevice::device_type_id(&d.row[2]),
-                                state: d.state.name(),
-                                name: d.row[0].clone(),
-                            })
-                            .collect();
-                        (runtime_id(o, v), devs)
-                    })
-                    .collect(),
-            );
-        }
-        if matches!(what, "" | "runtimes") {
-            out.runtimes = Some(runtimes.iter().map(|(o, v)| SimRuntime { name: format!("{o} {v}"), version: v.clone(), is_available: true, identifier: runtime_id(o, v) }).collect());
-        }
-        println!("{}", crate::dev::py::json(&out, Some(2)));
-        return Ok(0);
-    }
-    if matches!(what, "" | "devices") {
-        println!("== Devices ==");
-        for (o, v) in &runtimes {
-            println!("-- {o} {v} --");
-            for d in ds.iter().filter(|d| (&d.row[3], &d.row[4]) == (o, v)) {
-                println!("    {} ({}) ({})", d.row[0], d.udid, d.state.name());
-            }
-        }
-    }
-    if matches!(what, "" | "runtimes") {
-        println!("== Runtimes ==");
-        for (o, v) in &runtimes {
-            println!("{o} {v} - {}", runtime_id(o, v));
-        }
-    }
-    Ok(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -714,10 +607,10 @@ mod tests {
             matches!(n, "strip" | "clang-darwin.d/clang" | "clang-darwin.d/clang++").then(|| PathBuf::from(format!("/fl/{n}")))
         }
         fn which(&self, n: &str) -> Option<PathBuf> {
-            if n == "/b/toolset/bin/llvm-lib" || n == "/b/toolset/bin/lipo" || n == "/r/build/linux-swiftc.sh" {
+            if n == "/b/Developer/Platforms/iPhoneSimulator.platform/Developer/usr/bin/ibtool" || n == "/b/toolset/bin/llvm-lib" || n == "/b/toolset/bin/lipo" || n == "/r/build/linux-swiftc.sh" {
                 return Some(n.into());
             }
-            matches!(n, "llvm-strip" | "llvm-ar" | "llvm-install-name-tool" | "ar" | "libtool").then(|| PathBuf::from(format!("/usr/bin/{n}")))
+            matches!(n, "llvm-strip" | "llvm-ar" | "llvm-install-name-tool" | "ar" | "libtool" | "swiftc").then(|| PathBuf::from(format!("/usr/bin/{n}")))
         }
         fn version(&self, f: &Path) -> Option<String> {
             f.starts_with("/b/Developer/Platforms/iPhoneSimulator.platform").then(|| "27.2".into())
@@ -796,8 +689,16 @@ mod tests {
         assert_eq!(g("strip -x a"), exec("/fl/strip", "-x a"));
         assert_eq!(g("install_name_tool -id x a"), exec("/usr/bin/llvm-install-name-tool", "-id x a"));
         assert_eq!(g("swift build -c release"), exec("swift", "build -c release"));
-        // (its options anywhere on the line, after the tool too, as the fork's shell loop took them)
-        assert_eq!(g("swift --version"), out("xcrun version 71."));
+        // what follows the tool is the tool's
+        assert_eq!(g("swift --version"), exec("swift", "--version"));
+        assert_eq!(g("-sdk iphonesimulator strip --sdk x -f y"), exec("/fl/strip", "--sdk x -f y"));
+        // the tools setup put into the SDK's platform
+        let ibtool = "/b/Developer/Platforms/iPhoneSimulator.platform/Developer/usr/bin/ibtool";
+        assert_eq!(g("-sdk iphonesimulator -f ibtool"), out(ibtool));
+        assert_eq!(g("-sdk iphonesimulator ibtool --version"), exec(ibtool, "--version"));
+        let res = "/b/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift";
+        assert_eq!(g("-sdk iphonesimulator swiftc a.swift"), exec("/usr/bin/swiftc", &format!("-target arm64-apple-ios27.2-simulator -sdk {SIM} -resource-dir {res} a.swift")));
+        assert_eq!(g("swiftc -target t -sdk /s -resource-dir /r a.swift"), exec("/usr/bin/swiftc", "-target t -sdk /s -resource-dir /r a.swift"));
     }
 
     /// x86Sim's own build's (the shell build/linux-bin/xcrun it replaces), a checkout at /r
@@ -859,21 +760,5 @@ mod tests {
         assert_eq!(d("mdimport a"), Do::Status(0));
         assert!(matches!(d("simctl list runtimes -j"), Do::Out(j, 0) if j.contains(r#""identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-2","version":"27.2""#)));
         assert!(matches!(d("swift --version"), Do::Err(_, 72)));
-    }
-
-    #[test]
-    fn simctl_lists_multi_word_names() {
-        let rows = simctl_rows(vec![
-            ["device-a64-ph1", "iPhone 17", "1179x2556", "iOS", "27.2", "phone1"].map(String::from),
-            ["device-a64-ph2", "iPhone 17 Pro", "1179x2556", "iOS", "27.2", "iPhone 17 Pro"].map(String::from),
-            ["device-a64-bad", "iPhone 17", "1179x2556", "iOS", "?", "no runtime"].map(String::from),
-        ]);
-        assert_eq!(
-            rows,
-            vec![
-                ["phone1", "device-a64-ph1", "iPhone 17", "iOS", "27.2"].map(String::from),
-                ["iPhone 17 Pro", "device-a64-ph2", "iPhone 17 Pro", "iOS", "27.2"].map(String::from),
-            ]
-        );
     }
 }
