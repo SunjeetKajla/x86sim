@@ -1693,6 +1693,15 @@ static void fastdispatch_trim() {
     static const bool on = !(getenv("X86SIM_A64_FDTRIM") && atoi(getenv("X86SIM_A64_FDTRIM")) == 0);
     if (on) with_shared_code_lock(fastdispatch_trim_locked, nullptr);
 }
+// The translator's own heap (glibc's, in every guest process) keeps what was freed: a daemon's start leaves 0.5-0.9 MB of
+// it. An idle process gives it back once after it did something (kHeapTrimCpu ms of CPU since the last time).
+static void heap_trim(double cpu_ms) {
+    constexpr double kHeapTrimCpu = 50;
+    static double trimmed_at = 0;
+    if (cpu_ms - trimmed_at < kHeapTrimCpu) return;
+    malloc_trim(0);
+    trimmed_at = cpu_ms;
+}
 static void start_file_trim() {
     if (const char *c = getenv("X86SIM_A64_COWDIFF"); c && atoi(c) > 0) {
         sigset_t all, old;
@@ -1738,7 +1747,10 @@ static void start_file_trim() {
             const double c1 = cpu(), w1 = now(), busy = pct(c1 - c0, w1 - w0);
             c0 = c1; w0 = w1;
             if (w1 - fw0 >= secs * 1e3 - 100) {
-                if (pct(c1 - fc0, w1 - fw0) < 3.0) fastdispatch_trim();
+                if (pct(c1 - fc0, w1 - fw0) < 3.0) {
+                    fastdispatch_trim();
+                    heap_trim(c1);
+                }
                 fc0 = c1; fw0 = w1;
             }
             // RAM 11: a foreground app that keeps a few % of CPU (Health ~5%: an animation, a timer) never went quiet,
