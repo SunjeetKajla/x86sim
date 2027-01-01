@@ -11,11 +11,6 @@ use tracing::info;
 /// A program's own park list that has no program in it (X86SIM_A64_SLIM_PARK in the device's translator settings)
 const UNPARKED: &str = "none";
 
-/// Where a boot leaves the job files of a feature nothing needed yet: launchd loads all of LaunchDaemons
-pub fn later_dir(dev: &Path) -> PathBuf {
-    dev.join("LaunchDaemons-later")
-}
-
 /// Whether an installed app or the Home Screen has widgets
 pub fn needed(dev: &Path) -> bool {
     let apps = std::fs::read_dir(dev.join("data/Containers/Bundle/Application")).into_iter().flatten().flatten();
@@ -46,7 +41,7 @@ pub fn start(dev: &Path) -> Result<bool> {
     if f.add_jobs.iter().all(|j| dev.join("LaunchDaemons").join(file(j)).is_file()) {
         return Ok(false);
     }
-    let jobs: Vec<PathBuf> = f.add_jobs.iter().map(|j| later_dir(dev).join(file(j))).filter(|p| p.is_file()).collect();
+    let jobs: Vec<PathBuf> = f.add_jobs.iter().map(|j| crate::later::dir(dev).join(file(j))).filter(|p| p.is_file()).collect();
     anyhow::ensure!(!jobs.is_empty(), "it was started by an older x86Sim");
     let launchctl = |args: &[&str]| -> Result<()> {
         let (mut out, args) = (String::new(), args.iter().map(|a| a.to_string()).collect::<Vec<_>>());

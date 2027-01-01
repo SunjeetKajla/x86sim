@@ -17,7 +17,7 @@ pub fn run(dev: &Path, mut args: Vec<String>, json: bool) -> Result<()> {
             for f in features::list(dev) {
                 println!(
                     "  [{}] {:11} {} ({})  {}{}",
-                    if f.enabled { "x" } else if f.auto { "a" } else { " " },
+                    if f.auto { "a" } else if f.enabled { "x" } else { " " },
                     f.id,
                     if f.cost_mb > 0 { format!("~{:4} MB", f.cost_mb) } else { " ".repeat(8) },
                     if f.auto { "when an app needs it" } else if f.when == "boot" { "every boot" } else { "when used" },
