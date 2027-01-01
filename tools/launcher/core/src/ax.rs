@@ -101,6 +101,9 @@ pub struct El {
     pub under: Option<String>,
     #[serde(skip_serializing_if = "is_false", default)]
     pub web: bool,
+    /// a web paragraph with inline parts: all of its text; "": one of those parts (crate::axtree)
+    #[serde(skip)]
+    pub whole: Option<String>,
     /// the app (bundle id) whose process draws it
     pub app: String,
     pub pid: u32,
@@ -1278,6 +1281,7 @@ fn snapshot_once(inst: &Instance, opt: SnapOpts) -> Result<Snapshot> {
                 covered: e["covered"].as_bool().unwrap_or(false),
                 under: s(&e["under"]),
                 web: e["web"].as_bool().unwrap_or(false),
+                whole: e["whole"].as_str().map(str::to_string),
                 app: s(&e["app"]).unwrap_or_else(|| bundle.clone()),
                 pid,
                 layer,
