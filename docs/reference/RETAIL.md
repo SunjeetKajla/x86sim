@@ -448,11 +448,17 @@ What each does:
   freed pages only as it allocates again, so an idle gpu-host kept them. The boot sets `_RJEM_MALLOC_CONF`
   (background threads, dirty pages back after 1 s) unless it is set already. gpu-host held 10-30 MB less.
 
+- **Sleeping processes** (ikernel, 2027-01-01): an iPhone's processes hold 1.42 GB of their own instead of 1.64 (mean from
+  80 to 240 s after the start, one boot each). A thread that translated code and now sleeps for a second gives back the
+  100-900 KB of host stack that took. After one quiet tick (20 s) a process gives back its fast dispatch table, its caches
+  of paths and its free heap, which fill again as it runs. The fast dispatch table has 16K entries instead of 64K: its
+  hash touches every page of it even in a small daemon. And the holes on launchd's heap are filled before its first
+  fork, as each process's own blocks went into them and so copied pages that all only read.
+
 Not changed:
 
-- **The translator's tables** (`lfmap`, `fastdispatch`, `slmap`). They are already sized to each process's own
-  blocks and zero-filled, so untouched pages cost nothing. The fast dispatch mask is baked into the shared image's
-  dispatcher code, so it cannot differ between processes without a second image.
+- **The translator's tables** `lfmap` and `slmap`. They are already sized to each process's own blocks and zero-filled, so
+  untouched pages cost nothing.
 - **gpu-host's glibc heap**: 58-70 MB at 10 min, 126-194 MB after use. It is Mesa's and the driver's, and gpu-host
   trims it only after a heavy pipeline compile (reims-vgpu `heap_trim.rs`). Trimming it when the GPU goes idle too
   would need a change to the GPU sources.
@@ -461,6 +467,9 @@ Switches, all for ikernel (the boot passes the environment on):
 
 - `IDROID_IDLE_DROP=0`: no drop. `IDROID_IDLE_TICK` (s, 20) and `IDROID_IDLE_DROP_TICKS` (6) set the idle time.
 - `IDROID_IDLE_TRIM=0`: drop, but no heap trim.
+- `IDROID_IDLE_NAP=0`: nothing after the first quiet tick. `IDROID_STACK_TRIM=0`: threads keep their stacks.
+  `IDROID_HEAP_SEAL=0`: the holes on launchd's heap stay. `IDROID_JIT_FD_ENTRIES`: the fast dispatch table's entries (a power
+  of two, 16384).
 - `IDROID_IDLE_LOG=1`: log each drop (`jit: NAME pid N idle: dropped its own translations (K KB of code)`), each drop
   put off, and each helper's start. A helper that cannot start is always logged.
 
