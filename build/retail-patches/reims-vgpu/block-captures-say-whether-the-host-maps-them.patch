@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: designgears <bobby@designgears.com>
+Date: Fri, 1 Jan 2027 06:00:00 -0800
+Subject: [PATCH] block captures: say whether the host can map the block's
+ memory
+
+metal2vulkan's BlockCaptureInfo has one more word since its sync of
+2027-01-01, `host_mapped`: on a device of one memory heap Private blocks
+lie in a type the host can map, and a block taken again at its address
+has to be made in the type it was. The snapshot keeps the word, as
+steelbrain's reims-vgpu does. Its version is one of x86Sim's own (1019:
+19 with the word), so that none of a later reims-vgpu's numbers reads it
+as something else.
+
+Upstream-Status: Backport [until iDroid's reims-vgpu pin has the word itself: snapshot version 24 does]
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/reims-vgpu-vulkan/src/rt_platform/again.rs | 1 +
+ crates/reims-vgpu/src/graphics/snapshot.rs        | 6 +++++-
+ crates/reims-vgpu/src/graphics/tests/displays.rs  | 1 +
+ crates/reims-vgpu/src/graphics/tests/records.rs   | 2 ++
+ crates/reims-vgpu/src/pool/object_blocks.rs       | 1 +
+ crates/reims-vgpu/src/pool/private_blocks.rs      | 2 ++
+ crates/reims-vgpu/src/pool/rt_blocks.rs           | 1 +
+ crates/reims-vgpu/src/pool/tests.rs               | 3 +++
+ 8 files changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/again.rs b/crates/reims-vgpu-vulkan/src/rt_platform/again.rs
+index b124d8e31..1e4edd308 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/again.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/again.rs
+@@ -44,5 +44,6 @@ pub(super) fn of(again: &ImportCapture) -> rt::BlockCaptureInfo {
+         opaque_memory_address: again.opaque_memory_address,
+         imported: again.imported,
+         buffers_only: false,
++        host_mapped: false,
+     }
+ }
+diff --git a/crates/reims-vgpu/src/graphics/snapshot.rs b/crates/reims-vgpu/src/graphics/snapshot.rs
+index b60fa06fd..2e1736098 100644
+--- a/crates/reims-vgpu/src/graphics/snapshot.rs
++++ b/crates/reims-vgpu/src/graphics/snapshot.rs
+@@ -51,7 +51,7 @@ pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RVGSNAP1";
+ /// Moves with every change of the header's layout and of what a record of it means. metal2vulkan's
+ /// replay identity tells only whether a captured block or import means the same to it, not whether
+ /// another build of this library wrote the save.
+-pub(crate) const SNAPSHOT_VERSION: u32 = 19;
++pub(crate) const SNAPSHOT_VERSION: u32 = 1019;
+ 
+ /// The snapshot's last bytes, behind its blocks'.
+ pub(crate) const SNAPSHOT_END: [u8; 8] = *b"RVGSNEND";
+@@ -254,6 +254,7 @@ impl Enc {
+                 self.u64(c.opaque_buffer_address);
+                 self.u64(c.opaque_memory_address);
+                 self.u8(u8::from(c.buffers_only));
++                self.u8(u8::from(c.host_mapped));
+             }
+         }
+     }
+@@ -385,6 +386,7 @@ impl<'a> Dec<'a> {
+                     opaque_memory_address: self.u64()?,
+                     imported: false,
+                     buffers_only: self.flag()?,
++                    host_mapped: self.flag()?,
+                 }))
+             }
+             _ => None,
+@@ -1464,10 +1466,12 @@ mod tests {
+             opaque_memory_address: 6,
+             imported: false,
+             buffers_only: false,
++            host_mapped: false,
+         };
+         let class = MemoryClass::Shared;
+         let buffers = BlockCapture {
+             buffers_only: true,
++            host_mapped: false,
+             ..capture
+         };
+         snap.object_blocks = [capture, buffers, BlockCapture { class, ..capture }]
+diff --git a/crates/reims-vgpu/src/graphics/tests/displays.rs b/crates/reims-vgpu/src/graphics/tests/displays.rs
+index d955fc899..4d1f76a7e 100644
+--- a/crates/reims-vgpu/src/graphics/tests/displays.rs
++++ b/crates/reims-vgpu/src/graphics/tests/displays.rs
+@@ -1404,6 +1404,7 @@ fn a_load_takes_the_guest_s_blocks_before_the_device_takes_anything() {
+                     opaque_memory_address: 0,
+                     imported: false,
+                     buffers_only: false,
++                    host_mapped: false,
+                 }),
+             }
+         })
+diff --git a/crates/reims-vgpu/src/graphics/tests/records.rs b/crates/reims-vgpu/src/graphics/tests/records.rs
+index 38ab36fac..c1c46c008 100644
+--- a/crates/reims-vgpu/src/graphics/tests/records.rs
++++ b/crates/reims-vgpu/src/graphics/tests/records.rs
+@@ -92,6 +92,7 @@ impl BlockSource for Blocks {
+             opaque_memory_address: 0,
+             imported: false,
+             buffers_only: false,
++            host_mapped: false,
+         })
+     }
+ 
+@@ -117,6 +118,7 @@ impl BlockSource for Blocks {
+             opaque_memory_address: 0,
+             imported: false,
+             buffers_only: false,
++            host_mapped: false,
+         }))
+     }
+ 
+diff --git a/crates/reims-vgpu/src/pool/object_blocks.rs b/crates/reims-vgpu/src/pool/object_blocks.rs
+index a6326999d..a2fe6c962 100644
+--- a/crates/reims-vgpu/src/pool/object_blocks.rs
++++ b/crates/reims-vgpu/src/pool/object_blocks.rs
+@@ -207,6 +207,7 @@ mod tests {
+                 opaque_memory_address: 2,
+                 imported: false,
+                 buffers_only: false,
++                host_mapped: false,
+             },
+         }
+     }
+diff --git a/crates/reims-vgpu/src/pool/private_blocks.rs b/crates/reims-vgpu/src/pool/private_blocks.rs
+index 7aafa4b95..c6b4d2d5c 100644
+--- a/crates/reims-vgpu/src/pool/private_blocks.rs
++++ b/crates/reims-vgpu/src/pool/private_blocks.rs
+@@ -1195,6 +1195,7 @@ mod tests {
+                 opaque_memory_address: 0,
+                 imported: false,
+                 buffers_only: false,
++                host_mapped: false,
+             }),
+         };
+         let snap = PrivateBlocksSnapshot {
+@@ -1768,6 +1769,7 @@ mod tests {
+                         opaque_memory_address: 0,
+                         imported: false,
+                         buffers_only: !mixes,
++                        host_mapped: false,
+                     }),
+                 }],
+             };
+diff --git a/crates/reims-vgpu/src/pool/rt_blocks.rs b/crates/reims-vgpu/src/pool/rt_blocks.rs
+index a44ece620..9b5977328 100644
+--- a/crates/reims-vgpu/src/pool/rt_blocks.rs
++++ b/crates/reims-vgpu/src/pool/rt_blocks.rs
+@@ -714,6 +714,7 @@ mod tests {
+                 opaque_memory_address: 1,
+                 imported: false,
+                 buffers_only: false,
++                host_mapped: false,
+             };
+             let replayed = first.take_block_replayed(capture, &[]);
+             assert_eq!(replayed.err(), Some(BlockError::Replay));
+diff --git a/crates/reims-vgpu/src/pool/tests.rs b/crates/reims-vgpu/src/pool/tests.rs
+index f97d9a5f7..bffb7f076 100644
+--- a/crates/reims-vgpu/src/pool/tests.rs
++++ b/crates/reims-vgpu/src/pool/tests.rs
+@@ -2615,6 +2615,7 @@ fn a_snapshot_load_that_fails_part_way_gives_its_blocks_back() {
+             opaque_memory_address: 0,
+             imported: false,
+             buffers_only: false,
++            host_mapped: false,
+         }),
+     };
+     let snap = PoolSnapshot {
+@@ -2666,6 +2667,7 @@ fn a_loads_pieces_are_zeroed_ahead_once_their_bytes_are_read() {
+                 opaque_memory_address: 0,
+                 imported: false,
+                 buffers_only: false,
++                host_mapped: false,
+             }),
+         }],
+         carves: Vec::new(),
+@@ -2711,6 +2713,7 @@ fn loaded_past_the_headroom() -> (Pool, Arc<Replays>, Arc<Host>, Hand, PoolSnaps
+             opaque_memory_address: 0,
+             imported: false,
+             buffers_only: false,
++            host_mapped: false,
+         }),
+     });
+     let snap = PoolSnapshot {
+-- 
+x86Sim
