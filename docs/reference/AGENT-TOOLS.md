@@ -303,6 +303,43 @@ per = { tap = "Pay" }
 
 `flow run` and `flow_run` also take [Maestro flows](TESTING.md#maestro-flows) (`.yaml`, or a folder of them).
 
+#### Disturbances
+
+`flow run F --disturb all` runs a flow again with something after every step that should change nothing, and says whether it
+still passes and ends on the same screen (`tools/launcher/core/src/disturb.rs`; MCP `flow_run` `disturb`):
+
+```sh
+$ x86sim --phone qa flow run notes.toml --disturb leave,memory
+two plain runs pass (6.8 s each)
+  DIFF  leave after step 2 (4 run(s))
+          lost: text "Saved: milk"
+          came: text "Nothing saved"
+  ok    memory
+FAILED: 1 of 2 disturbance(s) made a difference (102.5 s)
+```
+
+| Kind | After every step |
+|---|---|
+| `leave` | the home screen, then back to the app |
+| `lock` | locked and unlocked |
+| `rotate` | landscape and back to portrait |
+| `text-size` | a very large text size and back |
+| `dark` | the other appearance and back |
+| `memory` | a memory warning |
+| `double-tap` | nothing after a step; every `tap` is made twice, as an impatient finger does |
+| `reopen` | the app ended and started again |
+
+- **`all`** is the first six. The last two change what many apps rightly show, so they run only when named; with
+  `double-tap`, a [rule](#rules) such as "one charge per tap" says what must not happen.
+- **Two plain runs come first.** What differs between them (a clock, an advertisement) is left out of every comparison.
+- **When there is a difference,** it looks for the steps the disturbance has to come after, with up to 12 more runs.
+- **Rules** are looked at also during a disturbance: in landscape, at the large text size. That is how a label that is
+  missing only while the phone is turned is found.
+- **The flow needs a `[setup] app`** and has to start from the same state each time. A Maestro flow works too, a folder
+  does not. Exit 1 when something made a difference; `--json` prints the report (docs/JSON.md `flow-disturb`).
+- **In a walk,** `walk APP --disturb leave,rotate` does this once on each new screen and notes what was lost. Not
+  `double-tap` and `reopen`.
+
 ### Walking an app
 
 `x86sim walk` goes through an app by itself and writes the map of its screens (`tools/launcher/core/src/walk.rs`). No

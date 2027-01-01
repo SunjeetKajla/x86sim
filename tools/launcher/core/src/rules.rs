@@ -431,6 +431,9 @@ mod tests {
     }
 
     impl Phone for Shop {
+        fn taps(&mut self, _: (f64, f64), _: u32, _: std::time::Duration) -> Result<()> {
+            bail!("no")
+        }
         fn name(&self) -> String {
             "shop".into()
         }

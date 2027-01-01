@@ -898,9 +898,9 @@ Why a run failed: the step and the kind of failure ([`Failure::same`] tells a sh
 | field | type | present | meaning |
 |---|---|---|---|
 | `error` | string | always |  |
-| `kind` | string | always | expect (a check that failed), timeout (waited for something that did not come), not-found (nothing matched a target), crash (the setup's app crashed: a new crash record), rule (a rule was broken after the step), setup (the setup failed), invalid (a step the tools do not take; nothing ran), error (anything else) |
+| `kind` | string | always | expect (a check that failed), timeout (waited for something that did not come), not-found (nothing matched a target), crash (the setup's app crashed: a new crash record), rule (a rule was broken after the step), disturb (a disturbance could not be made), setup (the setup failed), invalid (a step the tools do not take; nothing ran), error (anything else) |
 | `step` | integer | always | the failing step's number in the flow file (0: the setup or the flow itself) |
-| `tool` | string | always | the failing step's tool; the name of a rule that was broken |
+| `tool` | string | always | the failing step's tool; the name of a rule that was broken, or of a disturbance that could not be made |
 
 `RuleResult`
 
@@ -957,9 +957,42 @@ Why a run failed: the step and the kind of failure ([`Failure::same`] tells a sh
 | field | type | present | meaning |
 |---|---|---|---|
 | `error` | string | always |  |
-| `kind` | string | always | expect (a check that failed), timeout (waited for something that did not come), not-found (nothing matched a target), crash (the setup's app crashed: a new crash record), rule (a rule was broken after the step), setup (the setup failed), invalid (a step the tools do not take; nothing ran), error (anything else) |
+| `kind` | string | always | expect (a check that failed), timeout (waited for something that did not come), not-found (nothing matched a target), crash (the setup's app crashed: a new crash record), rule (a rule was broken after the step), disturb (a disturbance could not be made), setup (the setup failed), invalid (a step the tools do not take; nothing ran), error (anything else) |
 | `step` | integer | always | the failing step's number in the flow file (0: the setup or the flow itself) |
-| `tool` | string | always | the failing step's tool; the name of a rule that was broken |
+| `tool` | string | always | the failing step's tool; the name of a rule that was broken, or of a disturbance that could not be made |
+<!-- /fields -->
+
+### flow-disturb
+
+<!-- fields flow-disturb -->
+`flow-disturb`
+
+`x86sim flow run F --disturb KINDS --json`, MCP flow_run with `disturb`: whether each disturbance made a difference
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `changes_by_itself` | [string] | optional | what was different between the two plain runs: left out |
+| `disturbances` | [Disturbance] | always |  |
+| `failure` | string | optional | how the plain run failed: then nothing else ran |
+| `flow` | string | always |  |
+| `ms` | integer | always |  |
+| `ok` | boolean | always | the flow passes, and nothing made a difference |
+| `phone` | string | always |  |
+| `schema` | 1 | always | the layout version of this JSON |
+
+`Disturbance`
+
+How one disturbance went
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `came` | [string] | optional | on the last screen of the disturbed run only |
+| `failure` | string | optional | how the flow failed, when it did not get to its end |
+| `kind` | string | always | leave, lock, rotate, text-size, dark, memory, double-tap or reopen |
+| `lost` | [string] | optional | on the last screen of the plain run only |
+| `ok` | boolean | always | it made no difference |
+| `runs` | integer | always |  |
+| `steps` | [integer] | optional | the steps it has to come after to make the difference |
 <!-- /fields -->
 
 ### flow-suite
@@ -984,9 +1017,9 @@ Why a run failed: the step and the kind of failure ([`Failure::same`] tells a sh
 | field | type | present | meaning |
 |---|---|---|---|
 | `error` | string | always |  |
-| `kind` | string | always | expect (a check that failed), timeout (waited for something that did not come), not-found (nothing matched a target), crash (the setup's app crashed: a new crash record), rule (a rule was broken after the step), setup (the setup failed), invalid (a step the tools do not take; nothing ran), error (anything else) |
+| `kind` | string | always | expect (a check that failed), timeout (waited for something that did not come), not-found (nothing matched a target), crash (the setup's app crashed: a new crash record), rule (a rule was broken after the step), disturb (a disturbance could not be made), setup (the setup failed), invalid (a step the tools do not take; nothing ran), error (anything else) |
 | `step` | integer | always | the failing step's number in the flow file (0: the setup or the flow itself) |
-| `tool` | string | always | the failing step's tool; the name of a rule that was broken |
+| `tool` | string | always | the failing step's tool; the name of a rule that was broken, or of a disturbance that could not be made |
 
 `Report`
 
@@ -1048,8 +1081,8 @@ An app's screens and the ways between them (`x86sim walk --json`, the map file)
 | field | type | present | meaning |
 |---|---|---|---|
 | `control` | string | optional | the control's target |
-| `rule` | string | always | the rule's name |
-| `screen` | string | optional | the screen (its id) a control was tapped on; none: the app's start |
+| `rule` | string | always | the rule's name; "undisturbed by leave" (rotate, ...) of a screen that was not the same after it |
+| `screen` | string | optional | the screen (its id) a control was tapped on, or that a disturbance changed; none: the app's start |
 | `what` | string | always | what was there instead |
 
 `Control`

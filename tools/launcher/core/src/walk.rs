@@ -12,6 +12,7 @@
 //!   `x86sim flow run` repeats and `flow shrink` cuts down.
 use crate::ax::{self, After, El, Snapshot};
 use crate::axact::{FillField, Submit};
+use crate::disturb::{self, Kind, Seen};
 use crate::flow::{Flow, Setup};
 use crate::instance::Instance;
 use crate::json::Schema;
@@ -52,11 +53,11 @@ pub struct Map {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Broken {
-    /// the rule's name
+    /// the rule's name; "undisturbed by leave" (rotate, ...) of a screen that was not the same after it
     pub rule: String,
     /// what was there instead
     pub what: String,
-    /// the screen (its id) a control was tapped on; none: the app's start
+    /// the screen (its id) a control was tapped on, or that a disturbance changed; none: the app's start
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen: Option<String>,
     /// the control's target
@@ -128,11 +129,13 @@ pub struct Limits {
     pub inputs: Vec<(String, String)>,
     /// switches are tapped too, and back again
     pub switches: bool,
+    /// done and undone on each new screen, which should be the same after it
+    pub disturb: Vec<Kind>,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { screens: 50, depth: 4, controls: 40, time: Duration::from_secs(600), deny: vec![], allow: vec![], inputs: vec![], switches: false }
+        Limits { screens: 50, depth: 4, controls: 40, time: Duration::from_secs(600), deny: vec![], allow: vec![], inputs: vec![], switches: false, disturb: vec![] }
     }
 }
 
@@ -142,6 +145,8 @@ pub trait App: Eyes {
     fn start(&mut self) -> Result<Snapshot>;
     /// A tap on exactly this control: the screen after it
     fn tap(&mut self, c: &Control) -> Result<Snapshot>;
+    /// One of the agent tools on its phone ([`crate::flow::Phone::call`])
+    fn call(&mut self, tool: &str, args: &Value) -> Result<String>;
     /// Types into the fields (target, text) that don't hold it yet
     fn fill(&mut self, fields: &[(String, String)]) -> Result<()>;
     /// The screen scrolled down by most of a screen
@@ -152,7 +157,8 @@ pub trait App: Eyes {
     fn crash(&mut self) -> Option<String>;
 }
 
-pub struct Device<'a>(pub &'a Instance, pub &'a str);
+/// An app on a device; the agent tools are the binary's
+pub struct Device<'a>(pub &'a Instance, pub &'a str, pub &'a mut dyn FnMut(&str, &Value) -> Result<String>);
 
 impl AsRef<Instance> for Device<'_> {
     fn as_ref(&self) -> &Instance {
@@ -192,6 +198,10 @@ impl App for Device<'_> {
         let low = now.elements.iter().find(|e| target(e).as_ref() == Some(&c.target)).is_some_and(|e| e.frame[1] > now.screen.1 / 2.0);
         let moved = ax::scroll(self.0, if low { "down" } else { "up" }, 0.3, None, After::Full).ok().and_then(|r| r.screen);
         moved.filter(|m| find(m).is_some()).map_or(Ok(now), |m| tap(&m))
+    }
+
+    fn call(&mut self, tool: &str, args: &Value) -> Result<String> {
+        (self.2)(tool, args)
     }
 
     fn fill(&mut self, fields: &[(String, String)]) -> Result<()> {
@@ -251,7 +261,7 @@ fn title(s: &Snapshot) -> &str {
 }
 
 /// A text with each number as one #: "$1,205.50" and "$7.50" are alike
-fn digits(s: &str) -> String {
+pub(crate) fn digits(s: &str) -> String {
     let num = |c: char| c.is_numeric() || c == '#';
     let (mut o, mut rest) = (String::new(), s.chars().peekable());
     while let Some(c) = rest.next() {
@@ -413,7 +423,8 @@ impl Map {
         let taps = controls.filter(|(_, _, x)| eq(&x.target) || x.target.split_once(':').is_some_and(|(_, l)| eq(l))).filter_map(|(i, c, _)| Some([self.way(0, i)?, vec![(i, c)]].concat()));
         let broken = self.broken.iter().filter(|b| eq(&b.rule)).filter_map(|b| {
             let Some(s) = self.index(b.screen.as_ref()?) else { return None };
-            let c = self.screens[s].controls.iter().position(|c| Some(&c.target) == b.control.as_ref())?;
+            let Some(by) = &b.control else { return self.way(0, s) };
+            let c = self.screens[s].controls.iter().position(|c| c.target == *by)?;
             Some([self.way(0, s)?, vec![(s, c)]].concat())
         });
         screens.min_by_key(Vec::len).or_else(|| taps.min_by_key(Vec::len)).or_else(|| broken.min_by_key(Vec::len)).with_context(|| format!("no way to {name:?} in the map of {} (x86sim walk show lists its screens)", self.app))
@@ -507,6 +518,9 @@ impl Map {
         let mut o = self.summary() + "\n";
         for s in &self.screens {
             o += &format!("\n{} \"{}\"{}\n", s.id, s.title, if s.dead_end { "  DEAD END: nothing leads out of it" } else { "" });
+            for b in self.broken.iter().filter(|b| b.screen.as_ref() == Some(&s.id) && b.control.is_none()) {
+                o += &format!("  BROKEN {}: {}\n", b.rule, b.what);
+            }
             for c in &s.controls {
                 let to = match &c.result {
                     Outcome::Screen(id) if *id == s.id => "stays".into(),
@@ -584,7 +598,7 @@ impl Walk<'_> {
     fn start(&mut self) -> Result<Snapshot> {
         let s = self.app.start()?;
         self.watch.restart();
-        self.rules(None);
+        self.rules(None, None, "");
         Ok(s)
     }
 
@@ -597,23 +611,46 @@ impl Walk<'_> {
             self.app.fill(&fields)?;
         }
         let s = self.app.tap(c)?;
-        self.rules(Some((on, c)));
+        self.rules(Some(on), Some(c), "");
         Ok(s)
     }
 
-    /// Looks at the rules after a tap (none: the app's start) and notes those it broke
-    fn rules(&mut self, by: Option<(usize, &Control)>) {
-        let act = by.map(|(_, c)| Act::new("tap", &c.target));
+    /// Looks at the rules after the tap `by` on screen `on` (neither: the app's start), and notes those it broke
+    fn rules(&mut self, on: Option<usize>, by: Option<&Control>, when: &str) {
+        let act = by.map(|c| Act::new("tap", &c.target));
         let mut hit = self.watch.step(act.as_ref(), self.app);
         if act.is_some_and(|a| self.watch.counts(&a)) {
             hit.extend(self.watch.end(self.app));
         }
         for (rule, what) in hit {
-            let b = Broken { rule, what, screen: by.map(|(s, _)| self.map.screens[s].id.clone()), control: by.map(|(_, c)| c.target.clone()) };
+            let b = Broken { rule, what: what + when, screen: on.map(|s| self.map.screens[s].id.clone()), control: by.map(|c| c.target.clone()) };
             if !self.map.broken.iter().any(|x| (&x.rule, &x.screen, &x.control) == (&b.rule, &b.screen, &b.control)) {
                 self.map.broken.push(b);
             }
         }
+    }
+
+    /// Does and undoes each disturbance on screen `s`, which is up: the same has to be on it afterwards
+    fn disturb(&mut self, s: usize) -> Result<()> {
+        for kind in &self.lim.disturb {
+            let before = Seen::of(&self.app.look()?);
+            let was = kind.was(&mut |t, a| self.app.call(t, a))?;
+            let (there, back) = kind.calls(&self.map.app, &was);
+            let mut what = vec![];
+            for (calls, when) in [(there, "during"), (back, "after")] {
+                for (tool, a) in calls.iter().chain([&disturb::still()]) {
+                    what.extend(self.app.call(tool, a).err().map(|e| format!("{tool}: {e:#}")));
+                }
+                self.rules(Some(s), None, &format!(" ({when} {})", kind.name()));
+            }
+            let (lost, came) = before.against(&Seen::of(&self.app.look()?));
+            what.extend((!lost.is_empty()).then(|| format!("lost: {}", lost.join(", "))));
+            what.extend((!came.is_empty()).then(|| format!("came: {}", came.join(", "))));
+            if !what.is_empty() {
+                self.map.broken.push(Broken { rule: format!("undisturbed by {}", kind.name()), what: what.join("; "), screen: Some(self.map.screens[s].id.clone()), control: None });
+            }
+        }
+        Ok(())
     }
 
     /// Whether nothing leads out of a screen as far as its controls say: each was tried, or is no button
@@ -674,7 +711,9 @@ impl Walk<'_> {
             new.keys.extend(k);
         }
         self.map.screens.push(new);
-        Ok(Some(self.map.screens.len() - 1))
+        let s = self.map.screens.len() - 1;
+        self.disturb(s)?;
+        Ok(Some(s))
     }
 
     fn controls(&self, to: &mut Screen, s: &Snapshot, below: bool) {
@@ -863,6 +902,13 @@ mod tests {
                 None => Ok(Snapshot { front: vec![to.trim_start_matches("app:").into()], ..Default::default() }),
             }
         }
+        /// Leaving the app on the page "News" loses its stories
+        fn call(&mut self, tool: &str, _: &Value) -> Result<String> {
+            if tool == "press" && self.screens[self.at].0 == "News" {
+                self.screens[self.at].1.truncate(1);
+            }
+            Ok("ok".into())
+        }
         fn fill(&mut self, fields: &[(String, String)]) -> Result<()> {
             self.taps.extend(fields.iter().map(|(f, t)| format!("{f}={t}")));
             Ok(())
@@ -950,6 +996,17 @@ mod tests {
         assert_eq!(tests.len(), m.screens.len());
         let steps = &tests.iter().find(|t| t.1.name == "Orders").unwrap().1.steps;
         assert_eq!(steps[1..], [json!({"fill": {"fields": [{"target": "textfield:Email", "text": "a@b.c"}]}}), json!({"tap": "button:Log in"}), json!({"expect": {"target": "heading:Orders", "timeout": 5}})]);
+    }
+
+    #[test]
+    fn disturbs_each_new_screen() {
+        let (mut m, mut app) = (Map { app: "com.fake".into(), ..Default::default() }, Fake::new());
+        let (lim, rule) = (Limits { disturb: Kind::list("leave,memory").unwrap(), ..Default::default() }, json!({"name": "stories", "when": "heading:News", "always": "button:Story 1", "timeout": 0}));
+        walk(&mut m, &mut app, &lim, &[rule], &mut |_| Ok(()), &mut |_| {}).unwrap();
+        let [during, b] = &m.broken[..] else { panic!("{:?}", m.broken) };
+        assert!(during.rule == "stories" && during.screen == b.screen && during.what.ends_with("(during leave)"), "{during:?}");
+        assert_eq!((b.rule.as_str(), b.what.as_str()), ("undisturbed by leave", "lost: button \"Story 1\", button \"Story 2\""));
+        assert_eq!(m.flow("x", &m.route("undisturbed by leave").unwrap(), &[]).unwrap().steps, [json!({"tap": "button:News"})]);
     }
 
     #[test]

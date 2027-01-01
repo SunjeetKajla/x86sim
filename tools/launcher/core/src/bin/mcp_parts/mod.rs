@@ -389,6 +389,14 @@ enum Answer {
     Parts(Vec<Value>, Option<Value>),
 }
 
+/// A tool on one device, which the tools know by its folder's path (never another device of the same name): its text
+pub fn call_on(inst: &instance::Instance, tool: &str, args: &Value) -> anyhow::Result<String> {
+    let mut a = args.clone();
+    a["phone"] = json!(inst.dir.to_string_lossy());
+    let parts = parts_of(call(tool, &a)?);
+    Ok(parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"))
+}
+
 /// An answer as MCP content parts (batch's steps)
 fn parts_of(a: Answer) -> Vec<Value> {
     match a {

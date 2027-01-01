@@ -34,6 +34,10 @@ impl rules::Eyes for Fake {
 }
 
 impl flow::Phone for Fake {
+    fn taps(&mut self, at: (f64, f64), n: u32, _: Duration) -> Result<()> {
+        self.calls.push(format!("taps {at:?} x{n}"));
+        Ok(())
+    }
     fn name(&self) -> String {
         "fake".into()
     }
@@ -69,10 +73,6 @@ impl Phone for Fake {
         let elements = if self.screens.len() > 1 { self.question.clone() } else { vec![] };
         Ok(Tree { nodes: self.screens.first().cloned().unwrap_or_default(), snap: crate::ax::Snapshot { screen: (400.0, 800.0), elements, ..Default::default() } })
     }
-    fn taps(&mut self, at: (f64, f64), n: u32, _: Duration) -> Result<()> {
-        self.calls.push(format!("taps {at:?} x{n}"));
-        Ok(())
-    }
     fn swipe(&mut self, from: (f64, f64), to: (f64, f64), ms: u64) -> Result<()> {
         self.calls.push(format!("swipe {from:?} {to:?} {ms}"));
         Ok(())
@@ -90,7 +90,7 @@ fn flow_of(text: &str) -> Result<Flow> {
 fn play(text: &str, screens: Vec<Vec<Node>>) -> (Report, Fake) {
     let mut p = Fake { screens, ..Default::default() };
     let env = BTreeMap::from([("WHO".to_string(), "Ann".to_string())]);
-    (run(&flow_of(text).unwrap(), &env, &[], &mut p), p)
+    (run(&flow_of(text).unwrap(), &env, &[], None, &mut p), p)
 }
 
 fn statuses(r: &Report) -> Vec<&str> {
@@ -247,7 +247,7 @@ fn the_notification_question_is_answered() {
     let of = |r: &str, role: &str, label: &str| El { r: r.into(), role: role.into(), label: Some(label.into()), layer: "system".into(), ..Default::default() };
     let question = vec![of("e1", "text", "\u{201c}X\u{201d} Would Like to Send You Notifications"), of("e2", "button", "Don\u{2019}t Allow")];
     let mut p = Fake { screens: vec![vec![], vec![el("e3", "text", "Home", "", [0.0, 0.0, 100.0, 40.0])]], question, ..Default::default() };
-    let r = run(&flow_of("appId: a\n---\n- launchApp:\n    permissions:\n      notifications: deny\n- assertVisible: Home\n").unwrap(), &BTreeMap::new(), &[], &mut p);
+    let r = run(&flow_of("appId: a\n---\n- launchApp:\n    permissions:\n      notifications: deny\n- assertVisible: Home\n").unwrap(), &BTreeMap::new(), &[], None, &mut p);
     assert!(r.ok, "{}", r.text());
     assert_eq!(p.calls.last().unwrap(), r#"tap {"target":"@e2"}"#);
 }
@@ -279,7 +279,7 @@ fn a_broken_rule_is_the_flows_failure() {
     let rules = [json!({"name": "no admin", "never": "Admin"}), json!({"name": "no leftovers", "never": "Bye", "after": {"tap": "Admin"}})];
     let mut p = Fake { screens: vec![page("Home"), page("Admin"), page("Bye")], ..Default::default() };
     let f = flow_of("appId: a\nonFlowComplete:\n  - tapOn: Admin\n---\n- retry:\n    commands:\n      - tapOn:\n          text: Home\n          optional: true\n- back\n").unwrap();
-    let r = run(&f, &BTreeMap::new(), &rules, &mut p);
+    let r = run(&f, &BTreeMap::new(), &rules, None, &mut p);
     let x = r.failure.clone().unwrap();
     assert_eq!((x.tool.as_str(), x.kind.as_str(), x.step), ("no admin", "rule", 2), "{}", r.text());
     assert_eq!(r.rules.iter().map(|r| r.status.as_str()).collect::<Vec<_>>(), ["broken", "unchecked"]);
