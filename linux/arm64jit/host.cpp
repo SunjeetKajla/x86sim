@@ -2083,6 +2083,7 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
     g_dbg_notifier = dyld_notifier_address(dyld.mh);
     dbg_set_notifier(g_dbg_notifier);
     g_main_path = exe;
+    share_same_pages(false);  // (the first GuestThread starts helper threads)
     GuestThread &t = GuestThread::self();
     dbg_init_from_env();  // x86sim debug: X86SIM_A64_DEBUG=1|wait (gdbstub.cpp)
     gsample_start(&t);
@@ -2099,6 +2100,7 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
     logf("stubs %.1f ms, setup %.1f ms, dyld_sim prepare done at %.1f ms; thunk calls %lu", t_stubs, t_setup, ms_since(g_t0),
              (unsigned long)t.svc_count);
     if (!main_fn) die("_dyld_sim_prepare returned no main");
+    if (!exe.ends_with("/xpcproxy_sim")) share_same_pages(true);  // (that one has few libraries, and soon becomes another program)
     return (int)t.call(main_fn, {(u64)argc, gargv, genvp, gapple});
 }
 

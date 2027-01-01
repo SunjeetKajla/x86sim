@@ -442,6 +442,8 @@ void native_objc_configure_jit(Dynarmic::A64::UserConfig &c);  // wire inline_* 
 void native_objc_stats();  // hits/misses into the process log
 // Persistent JIT cache (dyld shared-cache translations). Keyed by cache UUID + build id.
 std::string unique_tmp_path(const std::string &base);  // collision-free across Linux PID namespaces
+// samepages.cpp: once the process is set up, before any guest code and other thread; `constants`: once its libraries are loaded
+void share_same_pages(bool constants);
 void jitcache_prepare(const std::string &cache_path, const std::string &exe);  // read UUID; call before first Jit
 // Speed 14: fixed placement of non-cache Mach-Os (dylibs, bundles, app executables) in the free top of the cache
 // window, from <jitcache dir>/placement.txt, so their translations can be persisted by address like the cache's.

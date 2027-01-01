@@ -1,0 +1,148 @@
+// libarm64jit: the pages that are the same in every process of a phone once it is set up, as one copy.
+//
+// No process has address space randomization, so each loads Darling's loader and libraries, libarm64jit and the C library
+// at the same addresses, and binds and initializes them to the same bytes: about 0.5 MB in each. The first process
+// writes those pages to a file in the phone's prefix (/private/var/run/x86sim-same-pages.*); the others map it over their own
+// where the bytes are equal. Mapped private, a page that is written later becomes the process's own again.
+// A second pass before the program's main does the same with the pages that are read-only by then: dyld_sim has fixed up the shared
+// cache's constants, which is the same work in every process again.
+// X86SIM_A64_SAME_PAGES=0 turns it off.
+#include "a64.h"
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <dirent.h>
+#include <fcntl.h>
+#include <mutex>
+#include <shared_mutex>
+#include <string>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
+
+namespace a64 {
+namespace {
+constexpr u64 kPage = 4096;
+struct Mapping { u64 a, b; int prot; };
+struct Header { char magic[8]; u64 pages; };  // then the pages' addresses, ascending, and from the next page on their bytes
+constexpr char kMagic[8] = {'A', '6', '4', 'S', 'A', 'M', 'E', '1'};
+u64 data_at(u64 pages) { return (sizeof(Header) + pages * 8 + kPage - 1) & ~(kPage - 1); }
+
+bool one_thread() {
+    int n = 0;
+    if (DIR *d = opendir("/proc/self/task")) {
+        while (dirent *e = readdir(d)) n += e->d_name[0] != '.';
+        closedir(d);
+    }
+    return n == 1;
+}
+
+// The data of the process's libraries: private file mappings without code, and the zero-filled part behind each. `key`: which
+// loader and translator, and where (every page is compared, so this need not tell more). `prefix`: the phone's, from the loader's path.
+std::vector<Mapping> library_data(u64 *key, std::string *prefix, bool constants) {
+    std::vector<Mapping> v;
+    FILE *f = fopen("/proc/self/maps", "re");
+    if (!f) return v;
+    char l[4600];
+    bool behind_file = false;
+    *key = 0xcbf29ce484222325ull;
+    while (fgets(l, sizeof l, f)) {
+        unsigned long a, b, off, ino;
+        char r[5];
+        int path = 0;
+        if (sscanf(l, "%lx-%lx %4s %lx %*x:%*x %lu %n", &a, &b, r, &off, &ino, &path) < 5) continue;
+        l[strcspn(l, "\n")] = 0;
+        const char *name = l + path;
+        const char *loader = path ? strstr(name, "/usr/lib/dyld") : nullptr;
+        if (loader && loader[13]) loader = nullptr;
+        if (loader) prefix->assign(name, loader);
+        if (loader || (path && strstr(name, "/libarm64jit.so")))
+            for (u64 x : {(u64)a, (u64)ino}) *key = (*key ^ x) * 0x100000001b3ull;
+        const bool file = ino && path && name[0] == '/' && strncmp(name, "/dev/", 5) && strncmp(name, "/memfd:", 7) && !strstr(name, ".aot.");
+        const bool bss = !ino && (!path || !name[0]) && behind_file && b - a < (4u << 20);
+        behind_file = file;
+        if ((!file && !bss) || r[0] != 'r' || r[2] == 'x' || r[3] != 'p' || b - a > (constants ? 256u : 64u) << 20 || (constants && r[1] == 'w')) continue;
+        v.push_back({a, b, PROT_READ | (r[1] == 'w' ? PROT_WRITE : 0)});
+    }
+    fclose(f);
+    return v;
+}
+
+// The pages of these mappings that are the process's own (written, so no longer the file's) and not empty
+std::vector<u64> own_pages(const std::vector<Mapping> &v) {
+    std::vector<u64> out;
+    const int pm = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+    if (pm < 0) return out;
+    static const char zero[kPage] = {};
+    std::vector<u64> e;
+    for (const Mapping &m : v) {
+        e.resize((m.b - m.a) / kPage);
+        const ssize_t n = (ssize_t)(e.size() * 8);
+        if (pread(pm, e.data(), n, (off_t)(m.a / kPage * 8)) != n) continue;
+        for (size_t i = 0; i < e.size(); i++)
+            if ((e[i] >> 63) && !(e[i] >> 61 & 1) && memcmp((void *)(m.a + i * kPage), zero, kPage)) out.push_back(m.a + i * kPage);
+    }
+    close(pm);
+    return out;
+}
+
+void publish(const std::string &path, const std::vector<u64> &pages) {
+    const std::string tmp = path + ".tmp" + std::to_string(getpid());
+    const int fd = open(tmp.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    const u64 at = data_at(pages.size());
+    Header h{};
+    memcpy(h.magic, kMagic, sizeof h.magic);
+    h.pages = pages.size();
+    bool ok = pwrite(fd, &h, sizeof h, 0) == (ssize_t)sizeof h && pwrite(fd, pages.data(), pages.size() * 8, sizeof h) == (ssize_t)(pages.size() * 8);
+    for (size_t i = 0; ok && i < pages.size(); i++) ok = pwrite(fd, (void *)pages[i], kPage, (off_t)(at + i * kPage)) == (ssize_t)kPage;
+    close(fd);
+    if (ok) (void)!link(tmp.c_str(), path.c_str());  // (another process may have been first)
+    unlink(tmp.c_str());
+}
+}  // namespace
+
+void share_same_pages(bool constants) {
+    const char *e = getenv("X86SIM_A64_SAME_PAGES");
+    // A write between the comparison and the mapping would be lost. So the first pass is for a process with one thread; in the
+    // second, a read-only page has to be made writable first, which needs the lock.
+    if ((e && atoi(e) == 0) || (!constants && !one_thread())) return;
+    std::unique_lock l(g_cache_prot_mu, std::defer_lock);  // a guest's changes of protection hold it shared
+    if (constants) l.lock();
+    u64 key;
+    std::string prefix;
+    const std::vector<Mapping> maps = library_data(&key, &prefix, constants);
+    if (prefix.empty()) return;
+    char hex[20];
+    snprintf(hex, sizeof hex, "%016lx%s", (unsigned long)key, constants ? "c" : "");
+    const std::string path = prefix + "/private/var/run/x86sim-same-pages." + hex;
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        publish(path, own_pages(maps));
+        return;
+    }
+    struct stat st;
+    const size_t size = fstat(fd, &st) == 0 ? (size_t)st.st_size : 0;
+    auto *file = size > kPage ? (const uint8_t *)mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0) : (const uint8_t *)MAP_FAILED;
+    if (file != MAP_FAILED) {
+        const auto &h = *(const Header *)file;
+        const u64 *at = (const u64 *)(file + sizeof h), data = data_at(h.pages);
+        const bool whole = !memcmp(h.magic, kMagic, sizeof h.magic) && h.pages < (1u << 20) && data + h.pages * kPage == size;
+        size_t m = 0;
+        for (u64 i = 0; whole && i < h.pages;) {
+            while (m < maps.size() && maps[m].b <= at[i]) m++;
+            if (m == maps.size()) break;
+            // a run of pages that are neighbours in the file, in one mapping here, and equal
+            u64 n = 0;
+            while (i + n < h.pages && at[i + n] == at[i] + n * kPage && at[i] >= maps[m].a && at[i + n] < maps[m].b &&
+                   !memcmp((void *)at[i + n], file + data + (i + n) * kPage, kPage))
+                n++;
+            if (n) mmap((void *)at[i], n * kPage, maps[m].prot, MAP_PRIVATE | MAP_FIXED, fd, (off_t)(data + i * kPage));
+            i += n ? n : 1;
+        }
+        munmap((void *)file, size);
+    }
+    close(fd);
+}
+}  // namespace a64
