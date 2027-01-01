@@ -31,6 +31,8 @@ static constexpr size_t kMaxThunks = 0xff00;
 // a concurrent push_back reallocate raced CallSVC's `call *fn` (SIGSEGV at GuestThread::CallSVC+0x7ae,
 // same rip offset in every PosterBoard/SpringBoard/WidgetRenderer crash under the shared cache).
 static std::mutex g_thunks_mu;
+static char *g_names, *g_names_end;  // the next name's place
+static constexpr size_t kNames = 4 << 20;
 static std::atomic<uint32_t> g_n_thunks{0};
 
 void emit_stub(uint32_t *at, u32 index) {
@@ -42,6 +44,9 @@ void boundary_init() {
     g_thunks.reserve(kMaxThunks);
     g_stub_page = (uint32_t *)mmap(nullptr, (kMaxThunks + 1) * 8, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (g_stub_page == MAP_FAILED) die("cannot map the stub page");
+    g_names = (char *)mmap(nullptr, kNames, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (g_names == MAP_FAILED) die("cannot map the thunks' names");
+    g_names_end = g_names + kNames;
     g_exit_stub = (u64)&g_stub_page[kMaxThunks * 2];
     emit_stub(&g_stub_page[kMaxThunks * 2], kExitSvc);
 }
@@ -50,12 +55,14 @@ u32 add_thunk(const std::string &name, Handler fn, const void *native, int nfixe
     std::lock_guard<std::mutex> lock(g_thunks_mu);
     u32 i = (u32)g_thunks.size();
     if (i == kXnuSvc) {  // svc #0x80 is the guest's own XNU syscall (a64.h kXnuSvc), not a thunk of ours
-        g_thunks.push_back({"<xnu syscall>", h_xnu_syscall, nullptr, 0});
+        g_thunks.push_back({{"<xnu syscall>"}, h_xnu_syscall, nullptr, 0});
         emit_stub(&g_stub_page[2 * i], i);
         i++;
     }
-    if (i >= kMaxThunks) die("too many thunks");
-    g_thunks.push_back({name, fn, native, nfixed});
+    if (i >= kMaxThunks || name.size() >= (size_t)(g_names_end - g_names)) die("too many thunks");
+    const ThunkName kept{(const char *)memcpy(g_names, name.c_str(), name.size() + 1)};
+    g_names += name.size() + 1;
+    g_thunks.push_back({kept, fn, native, nfixed});
     emit_stub(&g_stub_page[2 * i], i);
     g_n_thunks.store(i + 1, std::memory_order_release);
     return i;
@@ -78,7 +85,7 @@ static void set_result(GuestThread &t, const NRet &r) {
 // X86SIM_A64_BIGCOPY_DUMP (a Linux path) makes the process log its top 20 by bytes and reset (who fills/copies bitmaps)
 static const u64 g_bigcopy = getenv("X86SIM_A64_BIGCOPY") ? strtoull(getenv("X86SIM_A64_BIGCOPY"), nullptr, 0) : 0;
 static void bigcopy(GuestThread &t, u32 i, const u64 *ints) {
-    const std::string &n = g_thunks[i].name;
+    const ThunkName n = g_thunks[i].name;
     const bool bz = n.find("bzero") != std::string::npos;
     if (!bz && n.find("memmove") == std::string::npos && n.find("memcpy") == std::string::npos && n.find("memset") == std::string::npos) return;
     const u64 len = bz ? ints[1] : ints[2];
