@@ -293,7 +293,7 @@ fn Features() -> Element {
     let set = move |b: Value| { spawn(async move { match api::post(&api::phone_path(&v.id.peek(), "features"), b).await { Ok(x) => f.set(x), Err(e) => toast_err(e) } }); };
     let fv = f();
     let list = fv["features"].as_array().cloned().unwrap_or_default();
-    let off: Vec<String> = list.iter().filter(|x| x["enabled"] != true).filter_map(|x| x["title"].as_str().map(String::from)).collect();
+    let off: Vec<String> = list.iter().filter(|x| x["enabled"] != true && x["auto"] != true).filter_map(|x| x["title"].as_str().map(String::from)).collect();
     let name = match fv["preset"].as_str() { Some("full") => "Full set", Some("lean") => "Lean set", Some("minimal") => "Minimal set", _ => if off.is_empty() { "Everything on" } else { "Custom" } };
     let summary = if fv.is_null() { String::new() } else if off.is_empty() { name.to_string() } else { format!("{name} · {} off", off.len()) };
     let saving: f64 = list.iter().filter(|x| x["enabled"] != true && x["default"] == true).filter_map(|x| x["cost_mb"].as_f64()).sum();
@@ -315,7 +315,12 @@ fn Features() -> Element {
                                 div { key: "{fid}", class: "flex items-center gap-2 py-0.5",
                                     Tip { text: tip, class: "min-w-0 flex-1 truncate text-sm", label { r#for: "{sw_id}", class: "cursor-pointer", "{x[\"title\"].as_str().unwrap_or(\"\")}" } }
                                     if cost > 0.0 { span { class: "text-xs muted tabular-nums", "{cost} MB" } }
-                                    Switch { id: sw_id, checked: x["enabled"] == true, onchange: move |on: bool| set(json!({"id": fid.clone(), "on": on})) }
+                                    if x["can_auto"] == true {
+                                        Seg { items: seg_items(&[("off", "Off"), ("auto", "Auto"), ("on", "On")]), value: if x["auto"] == true { "auto" } else if x["enabled"] == true { "on" } else { "off" }, label: "{x[\"title\"].as_str().unwrap_or(\"\")}",
+                                            onchange: move |p: String| set(if p == "auto" { json!({"id": fid.clone(), "auto": true}) } else { json!({"id": fid.clone(), "on": p == "on"}) }) }
+                                    } else {
+                                        Switch { id: sw_id, checked: x["enabled"] == true, onchange: move |on: bool| set(json!({"id": fid.clone(), "on": on})) }
+                                    }
                                 }
                             }
                         }

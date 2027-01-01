@@ -525,6 +525,8 @@ pub fn keep_shipped(jobs: &mut Vec<String>, runtime: &Path) -> Vec<String> {
 pub struct Features {
     pub drop: Vec<String>,
     pub add: Vec<String>,
+    /// jobs of a feature on auto that nothing needs yet (crate::widgets): made, not loaded
+    pub later: Vec<String>,
     pub park: Vec<String>,
     pub unpark: Vec<String>,
     pub keep_widgets: bool,
@@ -535,7 +537,12 @@ pub struct Features {
 }
 
 pub fn features(dev: &Path) -> Features {
-    let defs = &crate::features::defs().features;
+    features_on(dev, crate::devctl::platform(dev))
+}
+
+fn features_on(dev: &Path, platform: &str) -> Features {
+    let all_defs = crate::features::defs();
+    let defs = &all_defs.features;
     let prof = crate::features::load(dev);
     let mut on: std::collections::HashMap<&str, bool> = defs.iter().map(|f| (f.id.as_str(), prof.enabled(&f.id))).collect();
     // RAM 15: with the wallpaper off SpringBoard shows the poster's saved snapshot (RuntimeSnapshot-<hardware id>-home),
@@ -549,19 +556,25 @@ pub fn features(dev: &Path) -> Features {
     if once {
         on.insert("wallpaper", true);
     }
+    let auto: Vec<&crate::features::Feature> = defs.iter().filter(|f| prof.auto(f, platform)).collect();
+    let needed = !auto.is_empty() && crate::widgets::needed(dev);
+    for f in auto.iter().filter(|_| needed) {
+        on.insert(&f.id, true);
+    }
     let is = |f: &crate::features::Feature| on[f.id.as_str()];
     let all = |on_: bool, pick: fn(&crate::features::Feature) -> &Vec<String>| -> Vec<String> { defs.iter().filter(|f| is(f) == on_).flat_map(|f| pick(f).iter().cloned()).collect() };
     let keep = all(true, |f| &f.jobs);
-    let mut drop: Vec<String> = all(false, |f| &f.jobs).into_iter().filter(|j| !keep.contains(j)).collect();
+    let mut drop: Vec<String> = all(false, |f| &f.jobs).into_iter().filter(|j| !keep.contains(j) && !all_defs.keeps(platform, j)).collect();
     drop.sort();
     drop.dedup();
     Features {
         drop,
         add: all(true, |f| &f.add_jobs),
+        later: auto.iter().filter(|_| !needed).flat_map(|f| f.add_jobs.iter().cloned()).collect(),
         park: all(false, |f| &f.park),
         unpark: all(true, |f| &f.unpark),
         keep_widgets: defs.iter().any(|f| is(f) && f.keep_widgets),
-        changed: defs.iter().filter(|f| is(f) != f.default && !(once && f.id == "wallpaper")).map(|f| f.id.clone()).collect(),
+        changed: defs.iter().filter(|f| is(f) != f.default && !(once && f.id == "wallpaper") && !prof.auto(f, platform)).map(|f| f.id.clone()).collect(),
         wallpaper_once: once,
     }
 }
@@ -672,6 +685,9 @@ mod tests {
                   "com.apple.generativeexperiencesd"] {
             assert!(!f.drop.contains(&j.to_string()), "{j}");
         }
+        // a Vision Pro's room needs mobileassetd, with both features that list it off
+        let xr = features_on(&dev, "xros").drop;
+        assert!(!xr.contains(&"com.apple.mobileassetd".into()) && xr.contains(&"com.apple.accessibility.axassetsd".into()));
         crate::features::set(&dev, "homekit", true).unwrap();
         assert!(!features(&dev).drop.iter().any(|j| j == "com.apple.rapportd"), "homekit on must keep rapportd");
         crate::features::apply_preset(&dev, "lean").unwrap();

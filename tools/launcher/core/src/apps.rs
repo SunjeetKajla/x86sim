@@ -57,11 +57,18 @@ pub fn widget_extensions(app: &Path) -> Vec<String> {
 
 /// What an install says the device lacks for the app: widgets and Live Activities need the device's "widgets" feature
 /// (chronod and the widget renderers), off by default. Without it the widget gallery lists none of the app's widgets
-/// and ActivityKit takes its Live Activities (Activity.request succeeds) but nothing draws them.
+/// and ActivityKit takes its Live Activities (Activity.request succeeds) but nothing draws them. On auto the service is
+/// started here (crate::widgets), without a word unless that fails.
 fn install_notes(dev: &Path, app: &Path) -> Vec<String> {
     let ext = widget_extensions(app);
     if ext.is_empty() || crate::features::load(dev).enabled("widgets") {
         return vec![];
+    }
+    if crate::features::list(dev).iter().any(|f| f.id == "widgets" && f.auto) {
+        return match crate::widgets::start(dev) {
+            Ok(_) => vec![],
+            Err(e) => vec![format!("the widgets of {} show after a restart of the device ({e:#})", app.file_name().unwrap_or_default().to_string_lossy())],
+        };
     }
     let cost = crate::features::defs().features.iter().find(|f| f.id == "widgets").map_or(0, |f| f.cost_mb);
     vec![format!(
@@ -398,7 +405,13 @@ mod tests {
         let app = app_with_extensions("notes");
         let dev = app.parent().unwrap().join("device");
         std::fs::create_dir_all(&dev).unwrap();
-        // the default (off): one note naming the extension and the command
+        // auto (the default): no note where the service is there, one where the boot did not prepare it
+        assert!(install_notes(&dev, &app)[0].contains("after a restart"));
+        std::fs::create_dir_all(dev.join("LaunchDaemons")).unwrap();
+        std::fs::write(dev.join("LaunchDaemons/com.apple.chronod.plist"), "").unwrap();
+        assert!(install_notes(&dev, &app).is_empty());
+        // off: one naming the extension and the command
+        crate::features::set(&dev, "widgets", false).unwrap();
         let n = install_notes(&dev, &app);
         assert_eq!(n.len(), 1);
         assert!(n[0].starts_with("Lab.app has a WidgetKit extension (Widgets.appex)") && n[0].contains("features set widgets on"), "{}", n[0]);
