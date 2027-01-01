@@ -225,6 +225,22 @@ impl Hid {
         self.touch("up", x, y, None);
     }
 
+    /// A finger from `a` to `b` (normalized) as XCTest moves one asked to take `ms`: 100 ms longer, slow at both ends, a
+    /// point a frame (measured: the polynomial is within 0.2 % of its points). A list coasts on by the finger's speed
+    /// where it lifts, so it stops where it does under XCTest.
+    pub fn swipe_as_xctest(&mut self, a: (f32, f32), b: (f32, f32), ms: f64, edge: Option<&str>) {
+        let n = ((ms + 100.0) * 0.06).round().max(2.0) as u32;
+        let t0 = std::time::Instant::now();
+        self.touch("down", a.0, a.1, edge);
+        for i in 1..=n {
+            let end = t0 + self.time(Duration::from_secs_f64(f64::from(i) / 60.0));
+            std::thread::sleep(end.saturating_duration_since(std::time::Instant::now()));
+            let u = f64::from(i) / f64::from(n);
+            let f = (u * (0.6993 + u * (1.4533 + u * (-2.452 + u * (2.2505 - u * 0.9511))))) as f32;
+            self.touch(if i == n { "up" } else { "move" }, a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f, None);
+        }
+    }
+
     /// Two fingers along a path over `ms` in `n` moves: `at(t)` (t 0..1) gives both fingers, normalized. They rest
     /// 50 ms at the end before lifting, so the gesture ends without a fling.
     pub fn touch2_path(&mut self, ms: f64, n: u64, at: impl Fn(f64) -> (f32, f32, f32, f32)) {

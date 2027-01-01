@@ -713,6 +713,8 @@ pub trait Phone: flow::Phone {
     fn tree(&mut self, modal: bool) -> Result<Tree>;
     /// `n` taps at a point, `delay` apart
     fn taps(&mut self, at: (f64, f64), n: u32, delay: Duration) -> Result<()>;
+    /// A finger from one point to another, as Maestro's driver moves it
+    fn swipe(&mut self, from: (f64, f64), to: (f64, f64), ms: u64) -> Result<()>;
     /// The app as if newly installed: its data gone
     fn clear_app(&mut self, app: &str) -> Result<()>;
 }
@@ -1328,8 +1330,8 @@ impl Run<'_> {
     }
 
     fn swipe_at(&mut self, from: (f64, f64), to: (f64, f64), ms: u64) -> Result<Did> {
-        self.call("swipe", json!({"x1": from.0, "y1": from.1, "x2": to.0, "y2": to.1, "ms": ms}))?;
-        done("")
+        self.phone.swipe(from, to, ms)?;
+        self.settle()
     }
 
     fn swipe(&mut self, a: &Args, wait: Duration) -> Result<Did> {

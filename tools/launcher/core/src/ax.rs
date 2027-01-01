@@ -1889,6 +1889,14 @@ pub fn drag(inst: &Instance, sp: Space, from: (f64, f64), to: (f64, f64), ms: u6
     h.swipe(a, b, ms as f64, hold_ms as f64, edge);
 }
 
+/// A swipe between two points (front app's points) as XCTest, and so Maestro, makes it
+pub fn swipe_as_xctest(inst: &Instance, from: (f64, f64), to: (f64, f64), ms: u64) {
+    let sp = front_space(inst);
+    let (a, b) = (sp.norm(from.0, from.1), sp.norm(to.0, to.1));
+    crate::acts::touch(inst, sp.rot, &[(a, b)], ms);
+    hid_for(inst, sp).swipe_as_xctest(a, b, ms as f64, hid::edge_at(a.0, a.1, sp.size.0 as u32, sp.size.1 as u32));
+}
+
 /// Resolves a target to an element of a fresh snapshot (a ref: of the last one, checked against the screen now)
 pub fn resolve(inst: &Instance, target: &str) -> Result<(El, Snapshot)> {
     let snap = snapshot(inst, SnapOpts::default())?;

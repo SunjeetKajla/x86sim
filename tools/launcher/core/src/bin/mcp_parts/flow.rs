@@ -99,6 +99,11 @@ impl maestro::Phone for Phone {
         Ok(())
     }
 
+    fn swipe(&mut self, from: (f64, f64), to: (f64, f64), ms: u64) -> Result<()> {
+        ax::swipe_as_xctest(&self.0, from, to, ms);
+        Ok(())
+    }
+
     fn clear_app(&mut self, app: &str) -> Result<()> {
         apps::clear(&self.0, app)
     }
