@@ -420,7 +420,7 @@ x86sim walk diff old.map.json new.map.json                 # what changed betwee
   list. The words are English (on a device in another language the walk says so when no `--deny` is given), and a
   label doesn't always say what a button does, so **use a device whose data you can lose**: a pool device, or a clone.
 - **How far it goes.** 50 screens, 4 taps deep, 40 controls per screen and 10 minutes (`--screens`, `--depth`,
-  `--controls`, `--minutes`). A new screen takes about 5 s. The map is written after each tap, and a walk given a map
+  `--controls`, `--minutes`). A new screen takes about 4 s. The map is written after each tap, and a walk given a map
   that is there goes on from it, so a stopped walk loses nothing.
 - **Crashes.** A crash goes into the map with its record, the walk continues, and the exit status is 1. The command it
   prints, `x86sim walk route MAP "button:Export as PDF"`, gives the shortest known way there as a [flow](#flows): `flow

@@ -2019,8 +2019,10 @@ static void handle(NSDictionary* req, void (^reply)(NSDictionary*)) {
 			if (view_hidden(v)) continue;
 			if ([v isKindOfClass:[UIScrollView class]] && v.window) {
 				UIScrollView* sv = (UIScrollView*)v;
-				BOOL can = [dir isEqualToString:@"down"] || [dir isEqualToString:@"up"] ? sv.contentSize.height > sv.bounds.size.height + 1
-					: sv.contentSize.width > sv.bounds.size.width + 1;
+				// (behind a navigation bar a page scrolls before it is longer than the window)
+				UIEdgeInsets in = sv.adjustedContentInset;
+				BOOL can = [dir isEqualToString:@"down"] || [dir isEqualToString:@"up"] ? sv.contentSize.height + in.top + in.bottom > sv.bounds.size.height + 1
+					: sv.contentSize.width + in.left + in.right > sv.bounds.size.width + 1;
 				double a = sv.bounds.size.width * sv.bounds.size.height;
 				if (can && sv.scrollEnabled && a > area) { best = sv; area = a; }
 			}
