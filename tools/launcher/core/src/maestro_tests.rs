@@ -60,6 +60,10 @@ impl Phone for Fake {
         self.calls.push(format!("taps {at:?} x{n}"));
         Ok(())
     }
+    fn swipe(&mut self, from: (f64, f64), to: (f64, f64), ms: u64) -> Result<()> {
+        self.calls.push(format!("swipe {from:?} {to:?} {ms}"));
+        Ok(())
+    }
     fn clear_app(&mut self, _: &str) -> Result<()> {
         self.cleared += 1;
         Ok(())
@@ -199,7 +203,7 @@ fn a_flow_runs() {
     assert_eq!(statuses(&r), ["passed", "passed", "passed", "passed", "passed", "skipped", "passed", "passed", "passed"]);
     assert_eq!(p.cleared, 1);
     let tools: Vec<&str> = p.calls.iter().map(|c| c.split(' ').next().unwrap()).collect();
-    assert_eq!(tools, ["sim_privacy", "app_terminate", "app_launch", "tap", "swipe", "swipe"]);
+    assert_eq!(tools, ["sim_privacy", "app_terminate", "app_launch", "tap", "swipe", "wait", "swipe", "wait"]);
     assert_eq!(p.calls[2], r#"app_launch {"args":["debug","true","-who","Ann"],"bundle_id":"com.x"}"#);
     assert_eq!(p.calls[3], r#"tap {"x":50.0,"y":20.0}"#);
     assert!(r.junit().contains("<skipped message=\"the platform is iOS, not android\" />"), "{}", r.junit());

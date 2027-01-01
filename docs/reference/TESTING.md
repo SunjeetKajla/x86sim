@@ -285,9 +285,12 @@ x86sim --phone qa flow run .maestro --include-tags smoke --exclude-tags slow
 - **Selectors look at the tree XCUITest sees** (`core/src/axtree.rs`), which UIKit itself builds in the app: each text of
   a row, the cell and the table around it, rows scrolled out of view, fields by their placeholder. It is not what
   `x86sim snapshot` shows agents.
-- **Checked against Maestro 2.14** on Apple's simulator (iPhone 17 Pro, iOS 27.2): the same app and the same 286 questions
-  (selectors, taps, typing, permissions, launches, alerts and sheets, landscape, a web page), the same answers but for
-  `hideKeyboard` below.
+- **Checked against Maestro 2.14** on Apple's simulator (iPhone 17 Pro, iOS 27.2), the same apps and the same questions: 286
+  in a native app (selectors, taps, typing, permissions, launches, alerts and sheets, landscape, a web page) and 408 in a
+  React Native 0.89 app (texts in texts, grouped and labelled views, states, fields, long lists, modals, React
+  Navigation). The same answers but for the status bar, whose icons' identifiers (`wifi`) a selector does not find here.
+- **A swipe is the finger XCTest makes**: 0.1 s longer than `duration`, slow at both ends. Lists come to rest within 15
+  points of where they do under Maestro.
 - **`${...}`**: a variable's name works by itself. Anything else, `evalScript` and `runScript` is JavaScript and runs in
   Node (`node` in PATH), with `output`, `maestro.copiedText`, `maestro.platform`, `http`, `json` and `console.log`.
   Variables come from `-e`, the `env` of a flow or command, and `MAESTRO_*` in the environment.
