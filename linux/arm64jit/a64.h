@@ -271,6 +271,7 @@ bool in_cache_text(u64 a, u64 n);  // host.cpp: [a, a + n) is in one of the dyld
 struct LoadCommands { uint32_t ncmds = 0, size = 0; const char *p = nullptr; std::string copy; };
 bool load_commands(u64 mh, LoadCommands &c);
 void dyld_sim_patches(u64 slide);  // dyldsim.cpp: native shortcuts in dyld_sim (after mapping, before it runs)
+void dyld_scan_forget();  // an idle process
 void dyld_scan_step(GuestThread &t, bool loop_b);
 void dyld_find_step(GuestThread &t);
 void astc_step(GuestThread &t);

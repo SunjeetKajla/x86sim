@@ -363,7 +363,7 @@ impl Build {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::settings::{Layer, Settings};
     use super::super::{Build, COMMON};
 
@@ -406,7 +406,7 @@ mod tests {
         assert_ne!(plugin(), built);
     }
 
-    fn build() -> Build {
+    pub fn build() -> Build {
         let t = String::new;
         Build {
             sdk: "iphonesimulator".into(),

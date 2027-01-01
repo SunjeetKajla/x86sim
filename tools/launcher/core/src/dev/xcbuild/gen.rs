@@ -1,18 +1,33 @@
 //! The ninja file: one block of build lines per target (dependencies first), each action a step file that
 //! `x86sim tool xcbuild step FILE` runs (steps.rs). Files are rewritten only when their text changes, so ninja sees
 //! what really changed. Header maps (clang's .hmap) are written here too.
+use super::HEADER_EXTS;
 use super::project::{flag, ids, s, Kind};
 use super::settings::{c99ext, Settings};
 use super::steps::Step;
 use super::{path, Build};
+use crate::dev::write_if_changed;
 use anyhow::{Context, Result};
 use indexmap::IndexMap;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-const HEADER_EXTS: &[&str] = &[".h", ".hh", ".hpp", ".hxx", ".pch", ".inc", ".ipp", ".tcc"];
+/// The language a source file compiles as: its explicit file type's when the project gives it one, else its suffix's
+pub(super) fn lang(file: &str, explicit: &str) -> Option<&'static str> {
+    Some(match explicit {
+        "sourcecode.swift" => "swift",
+        "sourcecode.c.objc" => "objective-c",
+        "sourcecode.cpp.objcpp" => "objective-c++",
+        "sourcecode.c.c" => "c",
+        "sourcecode.cpp.cpp" => "c++",
+        "sourcecode.metal" => "metal",
+        // (both are preprocessed: GccDialectName in Swift Build's StandardFileTypes.xcspec)
+        "sourcecode.asm" | "sourcecode.asm.asm" => "assembler-with-cpp",
+        _ => return lang_of_suffix(path::splitext(file).1),
+    })
+}
 
-fn lang(ext: &str) -> Option<&'static str> {
+fn lang_of_suffix(ext: &str) -> Option<&'static str> {
     Some(match ext {
         ".m" => "objective-c",
         ".mm" => "objective-c++",
@@ -87,15 +102,6 @@ fn unextended_overlay(modules: &str, unextended: &str, headers: &str, swift_head
         roots += &format!("    }},\n    {{\n{}", dir(headers, h, ext));
     }
     format!("{{\n  \"version\": 0,\n  \"use-external-names\": false,\n  \"case-sensitive\": false,\n  \"roots\": [{{\n{roots}  }}]\n}}\n")
-}
-
-/// Writes a file when its bytes differ (ninja then sees no change)
-pub(super) fn write_if_changed(p: &str, data: &[u8]) -> Result<()> {
-    if std::fs::read(p).is_ok_and(|d| d == data) {
-        return Ok(());
-    }
-    std::fs::create_dir_all(path::dirname(p))?;
-    std::fs::write(p, data).with_context(|| p.to_string())
 }
 
 fn to_json(v: &plist::Value) -> serde_json::Value {
@@ -393,14 +399,7 @@ impl Gen {
         let order_only = |prev: &[String]| format!(" || {}", nescs(prev));
         let cbd = g("CONFIGURATION_BUILD_DIR");
         let (mut objs, mut product, mut swiftmodule): (Vec<String>, Option<String>, Option<String>) = (vec![], None, None);
-        let mut phases = bb.ws.phases(t);
-        // Xcode links a target with no Frameworks phase too (Expo's extension targets have Sources and Resources only)
-        let no_frameworks: plist::Dictionary = [("isa".to_string(), plist::Value::from("PBXFrameworksBuildPhase"))].into_iter().collect();
-        if !phases.iter().any(|p| s_isa(p) == "PBXFrameworksBuildPhase") {
-            if let Some(i) = phases.iter().position(|p| s_isa(p) == "PBXSourcesBuildPhase") {
-                phases.insert(i + 1, &no_frameworks);
-            }
-        }
+        let phases = bb.ws.phases(t);
         let envf = if phases.iter().any(|p| s_isa(p) == "PBXShellScriptBuildPhase") { Some(self.env_file(bb, ts)?) } else { None };
         let mut hm: Option<Vec<String>> = None;
         let exe_path = Some(g("EXECUTABLE_PATH")).filter(|e| !e.is_empty()).map(|e| path::join(&tbd, &e));
@@ -478,11 +477,12 @@ impl Gen {
                         None => hm.insert(self.hmaps(bb, t)?).clone(),
                     };
                     let objdir = path::join(&g("OBJECT_FILE_DIR_normal"), bb.arch);
-                    let swift: Vec<String> = files.iter().map(|f| f.0.clone()).filter(|p| p.ends_with(".swift")).collect();
+                    let lang = |f: &(String, Option<&plist::Dictionary>, &plist::Dictionary, String)| lang(&f.0, s(f.2, "explicitFileType"));
+                    let swift: Vec<String> = files.iter().filter(|f| lang(f) == Some("swift")).map(|f| f.0.clone()).collect();
                     let mut swift_stamp = None;
                     if !swift.is_empty() {
                         let module = g("SWIFT_MODULE_NAME");
-                        let has_c = files.iter().any(|f| lang(path::splitext(&f.0).1).is_some_and(|l| l.starts_with("objective") || l.starts_with('c')))
+                        let has_c = files.iter().any(|f| lang(f).is_some_and(|l| l.starts_with("objective") || l.starts_with('c')))
                             || phases.iter().any(|p| s_isa(p) == "PBXHeadersBuildPhase" && ids(p, "files").next().is_some());
                         let mm = g("MODULEMAP_FILE");
                         let mm = (ts.yes("DEFINES_MODULE", false) && has_c && !mm.is_empty()).then(|| path::join(&g("SRCROOT"), &mm));
@@ -533,9 +533,9 @@ impl Gen {
                     }
                     let mut used = HashSet::new();
                     let mut by_lang: HashMap<&str, Vec<String>> = HashMap::new();
-                    for (p, fs, ..) in &files {
-                        let ext = path::splitext(p).1;
-                        let Some(l) = lang(ext).filter(|l| !matches!(*l, "swift" | "metal")) else { continue };
+                    for f in &files {
+                        let (p, fs, ..) = f;
+                        let Some(l) = lang(f).filter(|l| !matches!(*l, "swift" | "metal")) else { continue };
                         let base = path::splitext(path::basename(p)).0;
                         let mut on = base.to_string();
                         let mut i = 1;
@@ -655,16 +655,26 @@ impl Gen {
                     };
                     // normalized: Rust's create_dir_all gives up on a missing a/b/. (CocoaPods' "$(PUBLIC_HEADERS_FOLDER_PATH)/React/.")
                     let dst = path::normpath(&path::join(&path::join(&tbd, &sub), &ts.expand(s(ph, "dstPath"))));
-                    let copies: Vec<(String, String)> = bb.phase_files(t, ph).into_iter().map(|f| (f.0.clone(), path::join(&dst, path::basename(&f.0)))).collect();
+                    // another target's product (an .appex, a .framework: a folder no build line makes): copied from where
+                    // that target puts it, once its done stamp is there and again when it changes
+                    let (mut copies, mut made, mut oo) = (vec![], vec![], prev.clone());
+                    for (p, _, r, _) in bb.phase_files(t, ph) {
+                        let owner = bb.product_target(t, &p, r);
+                        let from = owner.and_then(|o| bb.ws.targets[o].product_path.clone()).unwrap_or_else(|| p.clone());
+                        match owner.and_then(|o| self.done.get(&o)) {
+                            Some(done) => made.push(done.clone()),
+                            None if p.starts_with(&bb.dd) => oo.push(p.clone()),
+                            None => {}
+                        }
+                        copies.push((from, path::join(&dst, path::basename(&p))));
+                    }
                     if copies.is_empty() {
                         continue;
                     }
                     let stamp = path::join(&stamps, &format!("copy-{phase_i}.stamp"));
-                    // another target's product (an .appex, a .framework: a folder no build line makes) is its done stamp
-                    let built = |c: &String| bb.product_owner.get(path::basename(c)).and_then(|o| self.done.get(o)).unwrap_or(c).clone();
-                    let oo: Vec<String> = prev.iter().cloned().chain(copies.iter().map(|c| &c.0).filter(|c| c.starts_with(&bb.dd)).map(built)).collect();
                     let st = self.step(&tname, Step::Copy { copies, stamp: stamp.clone(), modulemap: None, swift_submodule: None })?;
-                    self.build_step(&nesc(&stamp), &st, &order_only(&oo), format!("Copy {tname}"));
+                    let rest = format!("{}{}", if made.is_empty() { String::new() } else { format!(" | {}", nescs(&made)) }, order_only(&oo));
+                    self.build_step(&nesc(&stamp), &st, &rest, format!("Copy {tname}"));
                     prev = vec![stamp];
                 }
                 _ => {}
@@ -705,7 +715,10 @@ impl Gen {
             self.build_step(&nesc(&info), &st, &rest, format!("Info.plist {}", g("FULL_PRODUCT_NAME")));
             prev.push(info);
         }
-        self.lines.push(format!("build {}: stamp{}", nesc(&done), order_only(&prev)));
+        // newer than the target's last steps, and than its executable (phases after the link only wait for it), so what
+        // embeds this target's product copies it again when it changed
+        prev.extend(product.clone().filter(|p| !prev.contains(p)));
+        self.lines.push(format!("build {}: stamp | {}", nesc(&done), nescs(&prev)));
         self.done.insert(t, done);
         self.products.extend(product);
         let product_path = Some(g("FULL_PRODUCT_NAME")).filter(|n| !n.is_empty()).map(|n| path::join(&tbd, &n));
