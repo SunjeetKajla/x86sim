@@ -527,6 +527,8 @@ pub struct Features {
     pub add: Vec<String>,
     /// jobs of a feature on auto that nothing needs yet (crate::widgets): made, not loaded
     pub later: Vec<String>,
+    /// what stays out of launchd until an app asks for one of its services (crate::later)
+    pub demand: crate::later::Demand,
     pub park: Vec<String>,
     pub unpark: Vec<String>,
     pub keep_widgets: bool,
@@ -556,7 +558,10 @@ fn features_on(dev: &Path, platform: &str) -> Features {
     if once {
         on.insert("wallpaper", true);
     }
-    let auto: Vec<&crate::features::Feature> = defs.iter().filter(|f| prof.auto(f, platform)).collect();
+    let (on_ask, auto): (Vec<_>, Vec<_>) = defs.iter().filter(|f| prof.auto(f, platform)).partition(|f| !f.jobs.is_empty());
+    for f in &on_ask {
+        on.insert(&f.id, false);
+    }
     let needed = !auto.is_empty() && crate::widgets::needed(dev);
     for f in auto.iter().filter(|_| needed) {
         on.insert(&f.id, true);
@@ -564,12 +569,15 @@ fn features_on(dev: &Path, platform: &str) -> Features {
     let is = |f: &crate::features::Feature| on[f.id.as_str()];
     let all = |on_: bool, pick: fn(&crate::features::Feature) -> &Vec<String>| -> Vec<String> { defs.iter().filter(|f| is(f) == on_).flat_map(|f| pick(f).iter().cloned()).collect() };
     let keep = all(true, |f| &f.jobs);
-    let mut drop: Vec<String> = all(false, |f| &f.jobs).into_iter().filter(|j| !keep.contains(j) && !all_defs.keeps(platform, j)).collect();
+    let free = |j: &String| !keep.contains(j) && !all_defs.keeps(platform, j);
+    let demand: crate::later::Demand = on_ask.iter().map(|f| (f.id.clone(), f.jobs.iter().filter(|j| free(j)).cloned().collect())).collect();
+    let mut drop: Vec<String> = all(false, |f| &f.jobs).into_iter().filter(|j| free(j) && !demand.values().flatten().any(|d| d == j)).collect();
     drop.sort();
     drop.dedup();
     Features {
         drop,
         add: all(true, |f| &f.add_jobs),
+        demand,
         later: auto.iter().filter(|_| !needed).flat_map(|f| f.add_jobs.iter().cloned()).collect(),
         park: all(false, |f| &f.park),
         unpark: all(true, |f| &f.unpark),
@@ -665,6 +673,24 @@ mod tests {
     }
 
     /// #308: what the lean feature set leaves out of a boot, and what it keeps on purpose
+    /// On a new iPhone the services only some apps need wait for one that asks (crate::later); switched on, and on the
+    /// other kinds of simulator, they are there from the boot, and lean has neither
+    #[test]
+    fn services_on_demand() {
+        let dev = crate::dev::testutil::tmp("jobs-demand");
+        let f = features_on(&dev, "ios");
+        assert_eq!(f.demand["homekit"], ["com.apple.homed", "com.apple.rapportd"]);
+        assert!(f.demand["wallet"].contains(&"com.apple.passd".into()) && !f.demand.contains_key("widgets") && !f.demand.contains_key("siri"));
+        assert!(f.changed.is_empty() && !f.drop.iter().any(|j| f.demand.values().flatten().any(|d| d == j)), "{:?}", f.drop);
+        assert!(features_on(&dev, "tvos").demand.is_empty());
+        crate::features::set(&dev, "homekit", true).unwrap();
+        let f = features_on(&dev, "ios");
+        assert!(!f.demand.contains_key("homekit") && f.demand["sharing"] == ["com.apple.wcd"], "rapportd is there for homekit: {:?}", f.demand);
+        crate::features::apply_preset(&dev, "lean").unwrap();
+        assert!(features_on(&dev, "ios").demand.is_empty());
+        std::fs::remove_dir_all(dev).unwrap();
+    }
+
     #[test]
     fn lean_drops() {
         let dev = std::env::temp_dir().join(format!("x86sim-jobs-lean-{}", std::process::id()));

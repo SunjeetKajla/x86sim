@@ -267,6 +267,9 @@ every change to what a key holds.
 2. picks the job list (`A64_JOBS=min|slim|std|full`, default `std`; `boot/jobs.rs`, each job's reason in a comment), applies the
    device's feature toggles (`<device>/features.json`, definitions in `cli/libexec/arm64/features-def.json`) and
    `A64_DROP`, and writes the device (core mksimdevice.rs) and its preferences and prefix (`boot/prep.rs`);
+   On a simulator iPhone or iPad the jobs of the features on auto that an app can ask for stay out of launchd, in
+   `<device>/LaunchDaemons-later` (core `later.rs`), until libsimshim in an app sees it ask for one of their Mach services
+   and loads them (`host/simshim/compat/simshim_later.c`);
 3. stops this prefix's previous container (its own processes only, found by exact checks), then starts
    `x86sim ctl mdnsresponder`, `jetsam` and `simaudio` (core `src/services/`);
 4. runs `x86sim ctl boot inner` inside a systemd scope (`boot/container.rs`: IO cap, memory cap

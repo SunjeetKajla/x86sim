@@ -1014,6 +1014,7 @@ impl Boot {
         // (A64_JOBS=full has chronod already)
         let later: Vec<String> = f.later.iter().filter(|j| !jobs.contains(j)).cloned().collect();
         jobs.extend(later.iter().cloned());
+        let all_loaded = self.cfg.or("A64_JOBS", "std") == "full";
         let gone = jobs::keep_shipped(&mut jobs, &self.runtime);
         if !gone.is_empty() {
             info!("not in this {} runtime: {}", self.platform, gone.join(" "));
@@ -1061,11 +1062,18 @@ impl Boot {
         env.insert(crate::applesim::BRIDGE_USE.into(), bridge.record());
         crate::mksimdevice::make(dev, &jobs, &crate::mksimdevice::Env::of(&env)).map_err(|e| fail(1, format!("x86sim boot: mksimdevice: {e:#}")))?;
         crate::widgets::forget(dev).map_err(|e| fail(1, format!("x86sim boot: {e:#}")))?;
-        let dir = crate::widgets::later_dir(dev);
-        let _ = std::fs::remove_dir_all(&dir);
-        for j in later.iter().filter(|j| jobs.contains(j)) {
-            let _ = std::fs::create_dir_all(&dir);
-            std::fs::rename(dev.join(format!("LaunchDaemons/{j}.plist")), dir.join(format!("{j}.plist"))).map_err(|e| fail(1, format!("x86sim boot: {j}: {e}")))?;
+        let _ = std::fs::remove_dir_all(crate::later::dir(dev));
+        let mut demand = if all_loaded { Default::default() } else { f.demand.clone() };
+        // a watch's messages come without an app on the phone asking for anything
+        if crate::pairs::boot_pair(&crate::pairs::list(), &sim_var(&sim_env(dev), "SIMULATOR_UDID")).is_some() {
+            demand.remove("sharing");
+        }
+        demand.values_mut().for_each(|d| d.retain(|j| jobs.contains(j)));
+        demand.retain(|_, d| !d.is_empty());
+        let put = || later.iter().filter(|j| jobs.contains(j)).try_for_each(|j| crate::later::put(dev, j)).and_then(|()| crate::later::put_all(dev, &demand));
+        put().map_err(|e| fail(1, format!("x86sim boot: services on demand: {e:#}")))?;
+        if !demand.is_empty() {
+            info!("started when an app asks for them: {}", demand.keys().cloned().collect::<Vec<_>>().join(" "));
         }
         Ok(f)
     }

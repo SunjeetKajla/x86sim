@@ -517,20 +517,26 @@ does the same).
   | Widgets (chronod) | auto | off | off | no widgets (home screen, Lock Screen, the gallery lists none of an app's) and no Live Activities (`Activity.request` succeeds, nothing draws it; AlarmKit's alerts still show); `x86sim install` says so for an app with a WidgetKit extension. Auto (simulator iPhones and iPads): they come with the first installed app that has some, without a restart, and stay while such an app is installed or a widget is on the Home Screen. `features set widgets on`: at every boot, with Apple's own widgets on a new Home Screen |
   | Search (the Spotlight UI; its index, searchd and corespotlightservice, stays while Files is on: off only in minimal) | on | off | off | search shows nothing |
   | Siri (Campo, Siri's daemons; not assistantd or generativeexperiencesd) | on | off | off | Siri doesn't open |
-  | Home (homed, rapportd; rapportd stays while AirDrop and nearby devices is on) | on | off | off | HMHomeManager never reports its homes |
-  | Game Center (gamed, gamesaved) | on | off | off | GKLocalPlayer sign-in fails at once (GKError 6) |
-  | Wallet (financed, passd) | on | off | off | Wallet doesn't open |
-  | iCloud (syncdefaultsd, amsaccountsd; not cloudd) | on | off | off | NSUbiquitousKeyValueStore.synchronize() is false |
-  | App Store and push (appstored, storekitd, itunescloudd, amsaccountsd, videosubscriptionsd, merchantd) | on | off | off | StoreKit, MusicKit, VideoSubscriberAccount and ProximityReader requests fail (`x86sim push` works) |
-  | Messages and FaceTime (callservicesd) | on | off | off | CallKit calls fail (CXProvider's com.apple.CallKit.error 0) |
-  | AirDrop and nearby devices (wcd, rapportd; not sharingd) | on | off | off | WCSession.activate() never calls back |
-  | Screen Time and Family (ScreenTimeAgent, UsageTrackingAgent, dmd) | on | off | off | DeviceActivity and STWebHistory fail (4099), Settings doesn't open its Screen Time page |
-  | Analytics and updates (devicecheckd, biomed) | on | off | off | DeviceCheck and App Attest fail (DCError 0), App Intents' RelevantEntities can't be updated |
-  | App marketplaces (managedappdistributiond) | on | off | off | AppDistributor fails at once |
-  | Safari services (webbookmarksd, SafariBookmarksSyncAgent) | on | off | off | SafariServices' extension state and Reading List never answer |
+  | Home (homed, rapportd; rapportd stays while AirDrop and nearby devices is on) | auto | off | off | HMHomeManager never reports its homes |
+  | Game Center (gamed, gamesaved) | auto | off | off | GKLocalPlayer sign-in fails at once (GKError 6) |
+  | Wallet (financed, passd) | auto | off | off | Wallet doesn't open |
+  | iCloud (syncdefaultsd, amsaccountsd; not cloudd) | auto | off | off | NSUbiquitousKeyValueStore.synchronize() is false |
+  | App Store and push (appstored, storekitd, itunescloudd, amsaccountsd, videosubscriptionsd, merchantd) | auto | off | off | StoreKit, MusicKit, VideoSubscriberAccount and ProximityReader requests fail (`x86sim push` works) |
+  | Messages and FaceTime (callservicesd) | auto | off | off | CallKit calls fail (CXProvider's com.apple.CallKit.error 0) |
+  | AirDrop and nearby devices (wcd, rapportd; not sharingd) | auto | off | off | WCSession.activate() never calls back |
+  | Screen Time and Family (ScreenTimeAgent, UsageTrackingAgent, dmd) | auto | off | off | DeviceActivity and STWebHistory fail (4099), Settings doesn't open its Screen Time page |
+  | Analytics and updates (devicecheckd, biomed) | auto | off | off | DeviceCheck and App Attest fail (DCError 0), App Intents' RelevantEntities can't be updated |
+  | App marketplaces (managedappdistributiond) | auto | off | off | AppDistributor fails at once |
+  | Safari services (webbookmarksd, SafariBookmarksSyncAgent) | auto | off | off | SafariServices' extension state and Reading List never answer |
   | Downloadable assets (mobileassetd, axassetsd; mobileassetd stays while Siri is on) | on | off | off | no speech voices: AVSpeechSynthesizer says nothing |
   | Maps, Photos, Files, Location | on | on | off | those apps and services fail |
   | Mail, Calendar and Contacts (contactsd, calaccessd, remindd) | on | on | off | CNContactStore and EventKit fail |
+
+  **Auto** (simulator iPhones and iPads; the other kinds of simulator have these on): the services are not started with the
+  device but when an app first asks for one of them, which takes it about 50-100 ms longer, once. From then on they are
+  there until the device stops. Apple's own daemons ask for them too, at every boot and without any use: those don't count.
+  `<device>/LaunchDaemons-later/log` says which app started what. `features set ID on` has them from every boot, `auto`
+  takes that back. A phone paired with a watch has "AirDrop and nearby devices" from the boot.
 
   No set takes from a kind of device what it cannot do without (`keep` in `features-def.json`): a Vision Pro keeps
   mobileassetd, as the room around you is a downloaded asset and its Home View hangs in black without it. A pool's phones with
