@@ -229,28 +229,53 @@ bool jitcache_off() {
 
 // Speed 14: placement.txt lines "addr slot fsize mtime key" (hex addr/slot; key = path from RuntimeRoot/ on, or the
 // app bundle path from Containers/ on). The table's hash is part of the key: another layout drops the image.
-std::vector<Placement> g_place;
+// The table stays in the file, mapped (x86sim replaces it by a rename, never in place): as strings and numbers of its own
+// it took every process 150 KB.
+const char *g_place_text;
+struct PlaceLine { uint32_t at; uint16_t size, key; };  // in the file; where its key starts in the line
+std::vector<PlaceLine> g_place;
+bool place_parse(const char *text, size_t size, Placement &p, int &key) {
+    char line[4096];
+    if (size >= sizeof line) return false;
+    memcpy(line, text, size); line[size] = 0;
+    key = 0;
+    if (sscanf(line, "%lx %lx %lu %lu %n", &p.addr, &p.slot, &p.fsize, &p.mtime, &key) != 4 || !key) return false;
+    p.key = std::string_view(text + key, size - key);
+    return true;
+}
+Placement place_at(size_t i) {
+    Placement p{}; int key;
+    place_parse(g_place_text + g_place[i].at, g_place[i].size, p, key);
+    p.index = i;
+    return p;
+}
 std::string g_runtime_root;  // Linux path of RuntimeRoot/ (from the cache path)
 std::vector<bool> g_place_used;
 std::mutex g_place_mu;
 u32 placement_load(const std::string &dir) {
     if (const char *e = getenv("X86SIM_A64_PLACEMENT"); e && atoi(e) == 0) return 0;
-    FILE *f = fopen((dir + "/placement.txt").c_str(), "r");
-    if (!f) return 0;
+    const int fd = open((dir + "/placement.txt").c_str(), O_RDONLY | O_CLOEXEC);
+    struct stat st;
+    void *m = fd >= 0 && fstat(fd, &st) == 0 && st.st_size > 0 ? mmap(nullptr, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+    if (fd >= 0) close(fd);
+    if (m == MAP_FAILED) return 0;
+    const char *const text = (const char *)m, *const end = text + st.st_size;
     u32 h = 2166136261u;
-    char line[4096];
-    while (fgets(line, sizeof line, f)) {
-        for (char *c = line; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
-        Placement p{};
-        int n = 0;
-        if (sscanf(line, "%lx %lx %lu %lu %n", &p.addr, &p.slot, &p.fsize, &p.mtime, &n) != 4 || !n) continue;
-        p.key = line + n;
-        while (!p.key.empty() && (p.key.back() == '\n' || p.key.back() == '\r')) p.key.pop_back();
+    for (const char *c = text; c < end; c++) h = (h ^ (uint8_t)*c) * 16777619u;
+    size_t lines = (size_t)std::count(text, end, '\n') + 1;
+    g_place.reserve(lines);
+    for (const char *line = text, *next; line < end; line = next) {
+        const char *nl = (const char *)memchr(line, '\n', (size_t)(end - line));
+        next = nl ? nl + 1 : end;
+        size_t size = (size_t)((nl ? nl : end) - line);
+        while (size && line[size - 1] == '\r') size--;
+        Placement p{}; int key;
+        if (!place_parse(line, size, p, key)) continue;
         // inside the cache window's free top only (reserved PROT_NONE by host.cpp; nothing else maps there)
         if (p.addr < 0x2ac000000ull || p.addr + p.slot > kCacheHi || (p.addr & 0x3fff) || p.key.empty()) continue;
-        g_place.push_back(p);
+        g_place.push_back({(uint32_t)(line - text), (uint16_t)size, (uint16_t)key});
     }
-    fclose(f);
+    g_place_text = text;
     g_place_used.assign(g_place.size(), false);
     return g_place.empty() ? 0 : h;
 }
@@ -284,22 +309,22 @@ bool aot_eligible(const std::string &exe) {
 
 }  // namespace
 
-const Placement *placement_find(const char *path) {
+std::optional<Placement> placement_find(const char *path) {
     const size_t n = strlen(path);
-    for (const auto &p : g_place)
-        if (n >= p.key.size() && !memcmp(path + n - p.key.size(), p.key.data(), p.key.size()) &&
-            (n == p.key.size() || path[n - p.key.size() - 1] == '/'))
-            return &p;
-    return nullptr;
+    for (size_t i = 0; i < g_place.size(); i++) {
+        const auto &l = g_place[i];
+        const size_t k = l.size - l.key;
+        if (n >= k && !memcmp(path + n - k, g_place_text + l.at + l.key, k) && (n == k || path[n - k - 1] == '/')) return place_at(i);
+    }
+    return std::nullopt;
 }
 
-bool placement_claim(const Placement *p, int fd) {
+bool placement_claim(const Placement &p, int fd) {
     struct stat st;
-    if (fstat(fd, &st) || (u64)st.st_size != p->fsize || (u64)st.st_mtime != p->mtime) return false;
+    if (fstat(fd, &st) || (u64)st.st_size != p.fsize || (u64)st.st_mtime != p.mtime) return false;
     std::lock_guard<std::mutex> l(g_place_mu);
-    const size_t i = p - g_place.data();
-    if (g_place_used[i]) return false;
-    g_place_used[i] = true;
+    if (g_place_used[p.index]) return false;
+    g_place_used[p.index] = true;
     return true;
 }
 
@@ -627,14 +652,16 @@ void jitcache_save_on_exit() {
 // at its slot, as dyld_sim would in a sim process. Returns the number mapped.
 int placement_map_all() {
     int n = 0;
-    for (const auto &p : g_place) {
+    for (size_t i = 0; i < g_place.size(); i++) {
+        const Placement p = place_at(i);
+        const std::string key(p.key);
         // Speed 31: app keys ("Containers/...") resolve under the device's data dir (tools/launcher passes it as
         // X86SIM_A64_AOT_DEVICE_DATA); before, the app tier's files were never mapped and their chunks faulted.
         static const char *dev_data = getenv("X86SIM_A64_AOT_DEVICE_DATA");
-        const bool app = p.key.rfind("Containers/", 0) == 0;
+        const bool app = key.rfind("Containers/", 0) == 0;
         if (app ? !dev_data : g_runtime_root.empty()) continue;
-        const std::string path = app ? std::string(dev_data) + "/" + p.key : g_runtime_root + p.key;
-        const bool is_dyld = p.key == "usr/lib/dyld_sim";
+        const std::string path = app ? std::string(dev_data) + "/" + key : g_runtime_root + key;
+        const bool is_dyld = key == "usr/lib/dyld_sim";
         int fd = open(path.c_str(), O_RDONLY);
         if (fd < 0) continue;
         struct stat st;

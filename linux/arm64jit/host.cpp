@@ -128,9 +128,9 @@ static Mapped map_macho(const std::string &path, bool want_unixthread) {
     // Speed 25: dyld_sim too (its slot was in every runtime's table but it was always mapped "anywhere", so its
     // ~1.6 s of prepare code per process was translated live in every process, never persisted).
     const bool is_dyld = path.size() >= 17 && path.compare(path.size() - 17, 17, "/usr/lib/dyld_sim") == 0;
-    if (const Placement *pl = want_unixthread && !is_dyld ? nullptr : placement_find(path.c_str()); pl && size <= pl->slot && placement_claim(pl, fd)) {
+    if (const auto pl = want_unixthread && !is_dyld ? std::nullopt : placement_find(path.c_str()); pl && size <= pl->slot && placement_claim(*pl, fd)) {
         base = mmap((void *)pl->addr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
-        if (getenv("X86SIM_A64_STATS")) logf("placement: exe %s at %#lx", pl->key.c_str(), (unsigned long)pl->addr);
+        if (getenv("X86SIM_A64_STATS")) logf("placement: exe %s at %#lx", path.c_str(), (unsigned long)pl->addr);
     }
     const bool placed = base != MAP_FAILED;
     if (base == MAP_FAILED)
@@ -201,7 +201,7 @@ static void map_commpage() {
 // segments into it. Anywhere was Linux's top-down placement, so the address depended on every earlier host mapping
 // (78 of 115 non-cache code mappings moved between boots). The reservation that follows the open of a file in the
 // placement table goes to that file's slot instead (file size/mtime checked; once per process).
-static thread_local const Placement *tl_open_place;
+static thread_local std::optional<Placement> tl_open_place;
 static thread_local int tl_open_fd = -1;
 
 // Perf 1: the sim cache records no inode/mtime for its images (all 0) and expects them on disk, so dyld_sim takes any
@@ -352,7 +352,7 @@ static void h_helper_open(GuestThread &t, u32) {
     if (fd < 0 && dyld_hides(path)) {
         if (g_trace) logf("dyld_sim open %s -> hidden (cache image)", path);
         set_guest_errno(2);  // ENOENT
-        tl_open_place = nullptr;
+        tl_open_place = std::nullopt;
         tl_open_fd = -1;
         t.set_x(0, (u64)(int64_t)-1);
         return;
@@ -363,14 +363,14 @@ static void h_helper_open(GuestThread &t, u32) {
         g_rooted_dir_fds.erase(fd);  // a reused descriptor
     } else if ((fd = open_rooted_dir(path, (int)t.x(1))) >= 0) {
         if (g_trace) logf("dyld_sim open %s -> %d (the runtime root's directory)", path, fd);
-        tl_open_place = nullptr;
+        tl_open_place = std::nullopt;
         tl_open_fd = fd;
         t.set_x(0, (u64)(int64_t)fd);
         return;
     }
     if (g_trace) logf("dyld_sim open %s -> %d", path, fd);
     if (fd >= 0) remember_opened(fd, path);
-    tl_open_place = fd >= 0 ? placement_find(path) : nullptr;
+    tl_open_place = fd >= 0 ? placement_find(path) : std::nullopt;
     // RAM 14: placement keys are real paths; a framework moved into the OS cryptex is opened through its symlink
     // (System/Library/PrivateFrameworks/MobileSafariUI.framework -> ../../../System/Cryptexes/OS/...), so the suffix
     // never matched and it loaded "anywhere", never trained or in the image. Retry with the opened file's real path.
@@ -396,15 +396,14 @@ static u64 place_reservation(u64 size, int prot) {
         if (getenv("X86SIM_A64_STATS")) logf("stub dylib not at %#lx (reserve %#lx)", (unsigned long)a, (unsigned long)size);
         return 0;
     }
-    const Placement *pl = tl_open_place;
-    tl_open_place = nullptr;
-    if (!pl || !size || size > pl->slot || !placement_claim(pl, tl_open_fd)) {
-        if (pl && getenv("X86SIM_A64_STATS")) logf("placement: %s not placed (reserve %#lx, slot %#lx)", pl->key.c_str(), (unsigned long)size, (unsigned long)pl->slot);
+    const auto pl = std::exchange(tl_open_place, std::nullopt);
+    if (!pl || !size || size > pl->slot || !placement_claim(*pl, tl_open_fd)) {
+        if (pl && getenv("X86SIM_A64_STATS")) logf("placement: %.*s not placed (reserve %#lx, slot %#lx)", (int)pl->key.size(), pl->key.data(), (unsigned long)size, (unsigned long)pl->slot);
         return 0;
     }
     void *p = mmap((void *)pl->addr, size, prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
     if (p == MAP_FAILED) return 0;
-    if (getenv("X86SIM_A64_STATS")) logf("placement: %s at %#lx", pl->key.c_str(), (unsigned long)pl->addr);
+    if (getenv("X86SIM_A64_STATS")) logf("placement: %.*s at %#lx", (int)pl->key.size(), pl->key.data(), (unsigned long)pl->addr);
     return pl->addr;
 }
 // vm_allocate(task, addr*, size, flags)
@@ -1704,6 +1703,7 @@ static void heap_trim(double cpu_ms) {
     constexpr double kHeapTrimCpu = 10;  // (with 50, small services never got there again: 10 MB a phone)
     static double trimmed_at = 0;
     if (cpu_ms - trimmed_at < kHeapTrimCpu) return;
+    Dynarmic::A64::Jit::DropScratch();
     malloc_trim(0);
     trimmed_at = cpu_ms;
 }
