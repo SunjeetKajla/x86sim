@@ -4,6 +4,7 @@
 #include <sys/personality.h>
 #include <algorithm>
 #include <malloc.h>
+#include <string_view>
 #include <thread>
 #include <map>
 #include <unordered_map>
@@ -214,7 +215,10 @@ static thread_local int tl_open_fd = -1;
 // and still finds the file. The libsystem stub dylibs are answered before this (stub_fd_for_path).
 // X86SIM_A64_DYLD_HIDE_CACHED=0 shows those files to dyld_sim again.
 static std::string g_sim_root;
-static std::unordered_set<std::string> g_cached_paths;
+// The hashes of the cache images' paths, sorted: every process keeps them, and only asks whether a path is one (as a set
+// of strings the ~1800 paths took each process 0.3 MB)
+static std::vector<u64> g_cached_paths;
+static u64 path_hash(std::string_view p) { return std::hash<std::string_view>{}(p); }
 // Returns true for the older simulator caches that record their dylibs' inode and mtime.
 static bool load_cached_paths(const std::string &cache, const std::string &root) {
     int fd = d_open(cache.c_str(), O_RDONLY);
@@ -248,7 +252,8 @@ static bool load_cached_paths(const std::string &cache, const std::string &root)
                 if (len && pread(fd, paths.data(), len, lo) > 0) {
                     g_cached_paths.reserve(ic);
                     for (uint32_t i = 0; i < ic; i++)
-                        if (const char *p = &paths[path_off(i) - lo]; *p) g_cached_paths.emplace(p);
+                        if (const char *p = &paths[path_off(i) - lo]; *p) g_cached_paths.push_back(path_hash(p));
+                    std::sort(g_cached_paths.begin(), g_cached_paths.end());
                 }
             }
         }
@@ -262,7 +267,7 @@ static bool dyld_hides(const char *path) {
     if (g_sim_root.empty() || strncmp(path, g_sim_root.c_str(), g_sim_root.size()) != 0) return false;
     const char *rel = path + g_sim_root.size();
     while (rel[0] == '/' && rel[1] == '/') rel++;
-    return *rel == '/' && g_cached_paths.count(rel);
+    return *rel == '/' && std::binary_search(g_cached_paths.begin(), g_cached_paths.end(), path_hash(rel));
 }
 static void set_guest_errno(int e) {
     static auto *derr = (int *(*)())dsym("__error");

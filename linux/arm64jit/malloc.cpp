@@ -34,7 +34,8 @@ struct Fn {
 
 std::vector<std::string> g_names;
 std::vector<u64> g_addrs;
-std::map<std::string, u64> g_exp;  // name -> guest address
+std::map<std::string, u64> g_exp;  // name -> guest address; both only until native_malloc_install has patched them
+u64 g_num_zones;                   // the guest's _malloc_num_zones
 u64 g_text_lo, g_text_hi;          // libsystem_malloc's __TEXT
 bool is_text(u64 a) { return a >= g_text_lo && a < g_text_hi; }
 
@@ -180,7 +181,7 @@ GuestZone *make_zone(const char *name) {
 void register_zone(u64 z) {
     std::lock_guard l(g_mu);
     if (g_nzones < 63) g_zone_array[g_nzones++] = z;
-    if (u64 a = g_exp["_malloc_num_zones"]) *(u32 *)a = g_nzones;
+    if (g_num_zones) *(u32 *)g_num_zones = g_nzones;
 }
 
 void h_default_zone(GuestThread &t, u32) { arm_fast(t); t.set_x(0, (u64)g_default); }
@@ -297,6 +298,7 @@ void native_malloc_install() {
     static bool done;
     if (done) return;
     done = true;
+    g_num_zones = g_exp["_malloc_num_zones"];
     g_zone_array = (u64 *)n.calloc(64, 8);
     g_default = make_zone("DefaultMallocZone");
     register_zone((u64)g_default);
@@ -309,6 +311,9 @@ void native_malloc_install() {
     for (auto &[name, addr] : g_exp)
         if (is_text(addr)) text[addr] = name;
         else if (handlers().count(name)) logf("native malloc: %s is not in __TEXT", name.c_str());
+    g_exp = {};
+    g_names = {};
+    g_addrs = {};
     // Perf 16: malloc/calloc/free (and their malloc_type_ forms) get a guest-code fast path instead of the 2-word stub
     // where the function has room for it (up to its next function start, LC_FUNCTION_STARTS); its `svc #0` slow path
     // becomes this export's thunk. X86SIM_A64_GUEST_MALLOC=0: stubs only (code-shaping: the AOT image holds the patched
