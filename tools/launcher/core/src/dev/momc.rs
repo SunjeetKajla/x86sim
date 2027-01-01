@@ -974,8 +974,18 @@ fn parse_args(argv: &[String]) -> Result<Opts, i32> {
     Ok(o)
 }
 
+/// (an unchanged file keeps its time, so what is built from it isn't built again)
 fn write(p: &Path, data: &[u8]) -> R<()> {
-    std::fs::write(p, data).map_err(|e| Stop::Crash(format!("{}: {e}", p.display())))
+    super::write_if_changed(p, data).map_err(|e| Stop::Crash(format!("{e:#}")))
+}
+
+/// A generated source; one that would only get today's date is unchanged
+fn write_source(p: &Path, text: &str) -> R<()> {
+    let undated = |t: &str| t.lines().filter(|l| !l.starts_with("//  Created by")).map(String::from).collect::<Vec<_>>();
+    if std::fs::read_to_string(p).is_ok_and(|old| undated(&old) == undated(text)) {
+        return Ok(());
+    }
+    write(p, text.as_bytes())
 }
 
 fn compile(o: &Opts) -> R<()> {
@@ -1337,7 +1347,7 @@ fn codegen(o: &Opts) -> R<()> {
     }
     std::fs::create_dir_all(&o.dest).map_err(|e| Stop::Crash(format!("{}: {e}", o.dest)))?;
     for (f, text) in files {
-        write(&Path::new(&o.dest).join(f), text.as_bytes())?;
+        write_source(&Path::new(&o.dest).join(f), &text)?;
     }
     Ok(())
 }
@@ -1375,6 +1385,19 @@ mod tests {
 
     fn argv(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// What a build regenerates unchanged keeps its time, another day's date in the header too
+    #[test]
+    fn unchanged_source_is_left_alone() {
+        let d = crate::dev::tempdir(&std::env::temp_dir(), "x86sim-momc-same").unwrap();
+        let f = d.0.join("Item+CoreDataClass.swift");
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::write(&f, "//  Created by X on 1/1/27.\nclass A {}\n").unwrap();
+        std::fs::File::options().write(true).open(&f).unwrap().set_modified(old).unwrap();
+        let time = || std::fs::metadata(&f).unwrap().modified().unwrap();
+        assert!(write_source(&f, "//  Created by X on 1/2/27.\nclass A {}\n").is_ok() && time() == old);
+        assert!(write_source(&f, "//  Created by X on 1/2/27.\nclass B {}\n").is_ok() && time() != old);
     }
 
     #[test]

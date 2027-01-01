@@ -123,6 +123,18 @@ impl Drop for TempDir {
     }
 }
 
+/// Writes a file when its bytes differ: a build that compares times then sees no change
+pub(crate) fn write_if_changed(p: impl AsRef<Path>, data: &[u8]) -> Result<()> {
+    let p = p.as_ref();
+    if std::fs::read(p).is_ok_and(|d| d == data) {
+        return Ok(());
+    }
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(p, data).with_context(|| p.display().to_string())
+}
+
 pub(crate) fn tempdir(parent: &Path, prefix: &str) -> Result<TempDir> {
     let d = parent.join(format!("{prefix}.{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);

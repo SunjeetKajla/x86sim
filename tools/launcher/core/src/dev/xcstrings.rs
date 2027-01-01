@@ -543,7 +543,7 @@ fn compile(input: &str, outdir: &str, format: &str, languages: &[String], binary
         std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| Crash(format!("{}: {e}", p.display())))?;
         let v = J::Obj(data).plist()?;
         let bytes = if binary { super::pyplist::binary(&v) } else { super::pyplist::xml(&v).map_or_else(|| crash("strings can't contain control characters; use bytes instead"), Ok)? };
-        std::fs::write(&p, bytes).map_err(|e| Crash(format!("{}: {e}", p.display())))?;
+        super::write_if_changed(&p, &bytes).map_err(|e| Crash(format!("{e:#}")))?;
     }
     Ok(failed)
 }
@@ -746,7 +746,7 @@ fn generate_symbols(input: &str, outdir: &str, language: &[String]) -> R<i32> {
     let st = stem(input);
     let text = swift_symbols(&read_json(input)?, &name, &st)?;
     let p = Path::new(outdir).join(format!("GeneratedStringSymbols_{st}.swift"));
-    std::fs::write(&p, text).map_err(|e| Crash(format!("{}: {e}", p.display())))?;
+    super::write_if_changed(&p, text.as_bytes()).map_err(|e| Crash(format!("{e:#}")))?;
     Ok(0)
 }
 
