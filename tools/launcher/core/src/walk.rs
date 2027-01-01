@@ -177,7 +177,7 @@ impl Device<'_> {
 impl App for Device<'_> {
     fn start(&mut self) -> Result<Snapshot> {
         ax::terminate(self.0, self.1, After::None)?;
-        ax::launch(self.0, self.1, &[], After::Full)?.screen.map(|s| self.mine(s)).context("no screen after the launch")
+        ax::launch_env(self.0, self.1, &[], &[], Duration::ZERO, After::Full)?.screen.map(|s| self.mine(s)).context("no screen after the launch")
     }
 
     fn tap(&mut self, c: &Control) -> Result<Snapshot> {

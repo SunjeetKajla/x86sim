@@ -87,7 +87,7 @@ impl Kind {
     pub fn calls(self, app: &str, was: &str) -> (Calls, Calls) {
         let set = |v: &str| vec![("sim_ui", json!({"setting": self.setting(), "value": v}))];
         let turn = |to: &str| vec![("sim_orientation", json!({"set": to}))];
-        let open = vec![("app_launch", json!({"bundle_id": app}))];
+        let open = vec![("app_launch", json!({"bundle_id": app, "watch_s": 0}))];
         match self {
             Kind::Leave => (vec![("press", json!({"button": "home"}))], open),
             Kind::Lock => (vec![("sim_system", json!({"action": "lock"}))], vec![("sim_system", json!({"action": "unlock"}))]),

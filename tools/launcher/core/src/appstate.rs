@@ -590,33 +590,62 @@ fn why(inst: &Instance, bundle: &str, n0: usize) -> String {
     abort_reason(inst, &exe, None, Duration::from_secs(30)).map(|r| format!("; reason: {r}")).unwrap_or_default()
 }
 
-/// How long a launched app must stay alive to count as started
+/// How long a launched app must stay alive to count as started, unless whoever launches it looks for crashes itself
 pub const LAUNCH_WATCH: Duration = Duration::from_secs(3);
 
-/// Launches an app (apps::launch_env, simctl launch) and checks it started: a pid came back and the process is still
-/// alive after LAUNCH_WATCH. Else an error with launchd's exit line (exit code, signal). Answers the helper's line.
-pub fn launch_checked(inst: &Instance, bundle: &str, args: &[String], env: &[(String, String)]) -> Result<String> {
+/// An app that was launched: the helper's line ("<bundle id>: <pid>"), and its process to watch
+pub struct Launched<'a> {
+    pub line: String,
+    inst: &'a Instance,
+    bundle: &'a str,
+    /// exit lines in launchd's log before the launch
+    n0: usize,
+    app: Option<ProcId>,
+    /// it ran already: the launch only brought it to the front
+    ran: bool,
+    at: std::time::Instant,
+}
+
+/// Launches an app (apps::launch_env, simctl launch). An error when no process came of it, with launchd's exit line
+pub fn launch<'a>(inst: &'a Instance, bundle: &'a str, args: &[String], env: &[(String, String)]) -> Result<Launched<'a>> {
     let n0 = exit_lines(&launchd_log(inst), bundle).count();
-    let a = match crate::apps::launch_env(inst, bundle, args, env) {
+    let up = std::fs::read_to_string("/proc/uptime").ok().and_then(|t| t.split_whitespace().next()?.parse::<f64>().ok()).unwrap_or(0.0);
+    let line = match crate::apps::launch_env(inst, bundle, args, env) {
         Ok(a) => a,
         Err(e) => bail!("{e:#}{}", why(inst, bundle, n0)),
     };
-    let pid: i64 = a.rsplit(": ").next().and_then(|p| p.trim().parse().ok()).unwrap_or(-1);
+    let pid: i64 = line.rsplit(": ").next().and_then(|p| p.trim().parse().ok()).unwrap_or(-1);
     if pid <= 0 {
         bail!("launching {bundle}: no process started (pid {pid}){}", why(inst, bundle, n0));
     }
     // Resolve the phone's process tree once. Each subsequent check reads
     // just the launched process's stat, including its original start tick.
     let app = launched_process(inst, pid as u32);
-    let t0 = std::time::Instant::now();
-    while t0.elapsed() < LAUNCH_WATCH {
-        if !app.is_some_and(ProcId::alive) {
-            let secs = t0.elapsed().as_secs_f64();
-            bail!("{bundle} (pid {pid}) died within {secs:.1} s of its launch{}", why(inst, bundle, n0));
-        }
-        std::thread::sleep(Duration::from_millis(200));
+    let ticks = up * unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
+    Ok(Launched { line, inst, bundle, n0, app, ran: app.is_some_and(|p| (p.start as f64) < ticks - 1.0), at: std::time::Instant::now() })
+}
+
+impl Launched<'_> {
+    pub fn alive(&self) -> bool {
+        self.app.is_some_and(ProcId::alive)
     }
-    Ok(a)
+
+    /// An error with launchd's exit line (exit code, signal) when its process is gone
+    pub fn check(&self) -> Result<()> {
+        if !self.alive() {
+            bail!("{} died within {:.1} s of its launch{}", self.line.replacen(": ", " (pid ", 1) + ")", self.at.elapsed().as_secs_f64(), why(self.inst, self.bundle, self.n0));
+        }
+        Ok(())
+    }
+
+    /// Checks it until it has run for `time`; not at all when it ran already
+    pub fn watch(&self, time: Duration) -> Result<()> {
+        while !self.ran && self.at.elapsed() < time {
+            self.check()?;
+            std::thread::sleep(Duration::from_millis(200).min(time.saturating_sub(self.at.elapsed())));
+        }
+        Ok(())
+    }
 }
 
 /// Kills an app's process(es) with SIGKILL, as a crash or the kernel would end them (`app_terminate signal=kill`):

@@ -238,7 +238,8 @@ impl SetupStep {
             SetupStep::Erase => phone.erase(),
             SetupStep::Env(e) => phone.call("sim_env", e),
             SetupStep::Terminate(a) => phone.call("app_terminate", &json!({"bundle_id": a, "after": "none"})),
-            SetupStep::Launch(a) => phone.call("app_launch", &json!({"bundle_id": a})),
+            // (a crash after this is the first step's: `mark0`)
+            SetupStep::Launch(a) => phone.call("app_launch", &json!({"bundle_id": a, "watch_s": 0})),
         }
     }
 }
@@ -530,6 +531,7 @@ pub fn run_with(flow: &Flow, keep: Option<&[usize]>, twist: Option<&Twist>, phon
             return r;
         }
     };
+    let mark0 = app.map(|a| phone.crash_mark(a));
     for st in flow.setup.plan() {
         let t = Instant::now();
         let res = st.run(phone);
@@ -550,7 +552,6 @@ pub fn run_with(flow: &Flow, keep: Option<&[usize]>, twist: Option<&Twist>, phon
             return r;
         }
     }
-    let mark0 = app.map(|a| phone.crash_mark(a));
     for (k, (i, s)) in chosen.iter().enumerate() {
         let t = Instant::now();
         let args = Value::Object(s.args.clone());

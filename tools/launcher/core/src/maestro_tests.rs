@@ -217,7 +217,7 @@ fn a_flow_runs() {
     assert_eq!(p.cleared, 1);
     let tools: Vec<&str> = p.calls.iter().map(|c| c.split(' ').next().unwrap()).collect();
     assert_eq!(tools, ["sim_privacy", "app_terminate", "app_launch", "tap", "swipe", "wait", "swipe", "wait"]);
-    assert_eq!(p.calls[2], r#"app_launch {"args":["debug","true","-who","Ann"],"bundle_id":"com.x"}"#);
+    assert_eq!(p.calls[2], r#"app_launch {"args":["debug","true","-who","Ann"],"bundle_id":"com.x","watch_s":0}"#);
     assert_eq!(p.calls[3], r#"tap {"x":50.0,"y":20.0}"#);
     assert!(r.junit().contains("<skipped message=\"the platform is iOS, not android\" />"), "{}", r.junit());
 }

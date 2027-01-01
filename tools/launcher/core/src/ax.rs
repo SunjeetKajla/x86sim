@@ -2449,7 +2449,12 @@ fn wait_screen(inst: &Instance, timeout: Duration, done: impl Fn(&Snapshot) -> b
 
 /// Waits until `bundle` is in front, showing something; false when it was not in time
 fn wait_front_is(inst: &Instance, bundle: &str, timeout: Duration) -> bool {
-    wait_screen(inst, timeout, |s| s.front.first().map(|f| f.as_str()) == Some(bundle) && s.elements.iter().any(|e| e.app == bundle && e.layer == "app"))
+    wait_screen(inst, timeout, |s| is_front(s, bundle))
+}
+
+/// The app is in front with elements of its own
+fn is_front(s: &Snapshot, bundle: &str) -> bool {
+    s.front.first().map(|f| f.as_str()) == Some(bundle) && s.elements.iter().any(|e| e.app == bundle && e.layer == "app")
 }
 
 /// Waits until the apps in front differ from `front`; false when they did not in time
@@ -3174,19 +3179,25 @@ pub fn open_url(inst: &Instance, url: &str, after: After) -> Result<Outcome> {
 }
 
 pub fn launch(inst: &Instance, bundle: &str, args: &[String], after: After) -> Result<Outcome> {
-    launch_env(inst, bundle, args, &[], after)
+    launch_env(inst, bundle, args, &[], crate::appstate::LAUNCH_WATCH, after)
 }
 
-/// `launch` with environment variables for the app (KEY, VALUE)
-pub fn launch_env(inst: &Instance, bundle: &str, args: &[String], env: &[(String, String)], after: After) -> Result<Outcome> {
+/// `launch` with environment variables for the app (KEY, VALUE), which has to stay alive for `watch`, and in any case
+/// until its interface is up
+pub fn launch_env(inst: &Instance, bundle: &str, args: &[String], env: &[(String, String)], watch: Duration, after: After) -> Result<Outcome> {
     let before = last(inst);
     // a launch that started nothing, or an app that died at once, is an error with why (appstate.rs)
-    let a = crate::appstate::launch_checked(inst, bundle, args, env)?;
+    let app = crate::appstate::launch(inst, bundle, args, env)?;
+    app.watch(watch)?;
     // the app in front with elements of its own: a launch screen alone is not yet the app; when that takes longer,
     // the answer says so instead of passing a half-started screen off as the app's
-    let shown = after == After::None || wait_front_is(inst, bundle, Duration::from_secs(20));
+    let shown = after == After::None || wait_screen(inst, Duration::from_secs(20), |s| !app.alive() || is_front(s, bundle));
+    app.check()?;
+    let a = &app.line;
     let did = if shown { format!("launched {a}") } else { format!("launched {a}; its interface was not showing after 20 s (still starting: wait_for it)") };
-    Ok(outcome_within(inst, did, before, after, Duration::from_secs(5)))
+    let o = outcome_within(inst, did, before, after, Duration::from_secs(5));
+    app.check()?;
+    Ok(o)
 }
 
 pub fn terminate(inst: &Instance, bundle: &str, after: After) -> Result<Outcome> {
