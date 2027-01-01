@@ -340,6 +340,29 @@ FAILED: 1 of 2 disturbance(s) made a difference (102.5 s)
 - **In a walk,** `walk APP --disturb leave,rotate` does this once on each new screen and notes what was lost. Not
   `double-tap` and `reopen`.
 
+#### Varied replies
+
+`flow run F --vary-replies 20` runs a flow 20 times with the app's servers slower, in another way each time
+(`tools/launcher/core/src/replies.rs`; MCP `flow_run` `vary_replies`). It finds what only some timing shows: a payment
+sent again because the first answer took too long, an old answer that overwrites a new one.
+
+```sh
+x86sim --phone qa flow run pay.toml --rules shop-rules.toml --vary-replies 20
+x86sim --phone qa flow run pay.toml --rules shop-rules.toml --vary-replies 20 --seed 7 --vary-run 3    # only the third
+```
+
+- **A plain run** first says which requests the app makes. Then each run gives every one of them a delay between 0 and 3
+  seconds, through the same hook as `net_mock`: a request that one of your mocks answers keeps that answer, later.
+- **The seed** decides the delays, with the run's number, so a run can be made again. What the app's threads make of them
+  is not decided by it: a failing run is therefore made again 10 times (for up to three different failures), and the
+  report says how often the same failure came.
+- **What counts:** a broken [rule](#rules), a crash, or a step that fails. Give the flow a rule for what must not happen, and its
+  `expect` steps a `timeout` above 3 seconds.
+- **`--fail-replies`** lets about a quarter of the requests fail as well (timeout, offline, reset). An app may say so
+  instead of going on, so a step that fails in such a run is only counted; a broken rule or a crash still is a failure.
+- **Afterwards** the mocks and the recording are as they were. `URLSession` requests of third-party apps only. Exit 1 when
+  a run failed; `--json` prints the report (docs/JSON.md `flow-replies`).
+
 ### Walking an app
 
 `x86sim walk` goes through an app by itself and writes the map of its screens (`tools/launcher/core/src/walk.rs`). No

@@ -101,7 +101,7 @@ most every 300 ms), so rules apply to running apps with capture on.
 
 | field | |
 |---|---|
-| `id` | `m<n>`, given by the host |
+| `id` | `m<n>`, given by the host; `v<n>`: a delay of `flow run --vary-replies`, gone after it |
 | `url` | a part of the URL; with `*` / `?` a glob over the whole URL; `re:<pattern>` an `NSRegularExpression` |
 | `method` | absent or `*`: any |
 | `status`, `headers`, `body` / `body_b64` | an answer (a JSON value in `body` is sent as JSON; `Content-Type` is added when absent; `Content-Length` is always the body's length) |

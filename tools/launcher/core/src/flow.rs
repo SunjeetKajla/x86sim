@@ -23,6 +23,7 @@
 use crate::ddmin;
 use crate::disturb::{self, Twist};
 use crate::json::Schema;
+use crate::replies::Reply;
 use crate::rules::{self, Act, Eyes, RuleResult, Watch};
 use anyhow::{anyhow, bail, Context, Result};
 use schemars::JsonSchema;
@@ -384,6 +385,10 @@ pub trait Phone: Eyes {
     fn taps(&mut self, at: (f64, f64), n: u32, delay: Duration) -> Result<()>;
     /// The screen as text (a snapshot): what a failed step's report shows
     fn screen(&mut self) -> String;
+    /// What the app's requests meet from now on; none: what they met before ([`crate::replies`])
+    fn vary(&mut self, _: &[Reply]) -> Result<()> {
+        bail!("replies can't be varied here")
+    }
     /// The newest crash record of an app (a new one after a step: the app crashed)
     fn crash_mark(&mut self, app: &str) -> Option<String>;
     /// Made again from a saved state, booted and at its home screen
@@ -430,6 +435,11 @@ pub struct Failure {
 }
 
 impl Failure {
+    /// In a line: the step and the error's first
+    pub fn line(&self) -> String {
+        format!("step {}: {}", self.step, self.error.lines().next().unwrap_or(""))
+    }
+
     /// The same failure as `o`: the same kind at the same step; a crash of the app or the same rule at any step
     pub fn same(&self, o: &Failure) -> bool {
         self.kind == o.kind && (self.kind == "crash" || if self.kind == "rule" { self.tool == o.tool } else { self.step == o.step })

@@ -163,6 +163,15 @@ x86sim --phone work flow run login --disturb all
 It says which disturbance made a difference and after which step.
 [The disturbances](reference/AGENT-TOOLS.md#disturbances)
 
+**Vary the replies** of your servers to find what only some timing shows, such as a payment sent twice:
+
+```sh
+x86sim --phone work flow run pay --rules rules.toml --vary-replies 20
+```
+
+Each run delays the app's requests in another way, and a failing one can be made again by its number.
+[How it works](reference/AGENT-TOOLS.md#varied-replies)
+
 **Maestro tests** run as they are, one file or a whole folder:
 
 ```sh

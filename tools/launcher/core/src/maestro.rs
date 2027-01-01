@@ -225,6 +225,11 @@ impl Flow {
         })
     }
 
+    /// The app it names, unless a variable does
+    pub fn app(&self) -> String {
+        self.config.get("appId").map(txt).filter(|a| !a.contains("${")).unwrap_or_default()
+    }
+
     fn tags(&self) -> Vec<String> {
         texts(self.config.get("tags"))
     }
