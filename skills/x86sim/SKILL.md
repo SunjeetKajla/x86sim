@@ -442,6 +442,8 @@ claude mcp add x86sim -- /path/to/x86sim-*.AppImage mcp       # AppImage
 claude mcp add x86sim -- /path/to/x86sim/tools/launcher/target/release/x86sim mcp   # checkout
 ```
 
+`events` (CLI `x86sim events`) says what came and went since the last look: a toast, an alert, a crash. Ask it when the screen is
+not what an action should have led to.
 A project's Maestro tests (`.maestro/*.yaml`) run as they are: `x86sim flow run .maestro`, MCP `flow_run` with `file`.
 `batch` runs a known flow in one call: `steps=[{"tool": "tap", "target": "Log In"}, {"tool": "fill", ...}, {"tool":
 "expect", "target": "Welcome", "timeout": 10}, {"tool": "screenshot"}]`: one line per step, the screen once at the

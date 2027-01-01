@@ -2213,8 +2213,12 @@ static void cleanup(void) {
 	unlink(g_fg);
 }
 
+static char g_dir[200];
+
 static void start(void) {
 	atexit(cleanup);
+	const char* udid = getenv("SIMULATOR_UDID");
+	simax_events_start(g_dir, udid && *udid ? udid : "phone");
 	pthread_t t;
 	pthread_create(&t, NULL, listen_thread, NULL);
 	pthread_detach(t);
@@ -2242,12 +2246,12 @@ __attribute__((constructor)) static void simax_init(void) {
 	const char* udid = getenv("SIMULATOR_UDID");
 	const char* ring = getenv("SIMFB_RING");
 	const char* slash = ring ? strrchr(ring, '/') : NULL;
-	char dir[200];
+	char* dir = g_dir;
 	// X86SIM_AX_DIR: the sockets' directory as this process sees it (the same reader injected into Apple's simulator, to
 	// compare timings: tests/ax/axfirst_e2e.py)
-	if (getenv("X86SIM_AX_DIR")) snprintf(dir, sizeof(dir), "%s", getenv("X86SIM_AX_DIR"));
-	else if (slash && !strncmp(ring, kSystemRoot, sizeof(kSystemRoot) - 1)) snprintf(dir, sizeof(dir), "%.*s", (int)(slash - ring), ring);
-	else snprintf(dir, sizeof(dir), "%s/run/user/%u", kSystemRoot, (unsigned)getuid());
+	if (getenv("X86SIM_AX_DIR")) snprintf(dir, sizeof(g_dir), "%s", getenv("X86SIM_AX_DIR"));
+	else if (slash && !strncmp(ring, kSystemRoot, sizeof(kSystemRoot) - 1)) snprintf(dir, sizeof(g_dir), "%.*s", (int)(slash - ring), ring);
+	else snprintf(dir, sizeof(g_dir), "%s/run/user/%u", kSystemRoot, (unsigned)getuid());
 	int n = snprintf(g_path, sizeof(g_path), "%s/x86sim-ax-%s-%d.sock", dir, udid && *udid ? udid : "phone", getpid());
 	if (n <= 0 || n >= (int)sizeof(((struct sockaddr_un*)0)->sun_path)) return;
 	snprintf(g_fg, sizeof(g_fg), "%s/x86sim-ax-%s-%d.fg", dir, udid && *udid ? udid : "phone", getpid());

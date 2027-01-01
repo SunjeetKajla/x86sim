@@ -165,6 +165,33 @@ boot's SpringBoard took longer than the first snapshot waits for its bundles). I
 accessibility on in a fresh Settings takes about 0.4 s natively before its labels are there. `tests/ax/axfirst_e2e.py`
 measures all of this on a phone of your own.
 
+### What happened
+
+A snapshot shows the screen now. `x86sim events` (MCP `events`; `tools/launcher/core/src/events.rs`) says what came and went
+before it, one line each, oldest first:
+
+```sh
+$ x86sim --phone qa events --since 30s
+22:41:03 screen "Edit profile" com.example.app
+22:41:05 keyboard com.example.app
+22:41:09 keyboard gone com.example.app
+22:41:09 toast "Profile saved" (for 2.0 s) com.example.app
+22:41:12 alert "Sign out?" "You can sign in again at any time." [Cancel] [Sign Out] com.example.app
+next: since=1798785672.418203
+```
+
+- **Kinds** (`--kinds`, `kinds`): `screen` (a page of an app came up; its title, else its view controller's class, or
+  `SwiftUI`; Apple's own apps only with a title),
+  `alert` (UIKit's alerts and action sheets, also the system's; `gone` when it closes), `toast`, `keyboard`, `banner` (a
+  notification's), `launch`, `exit` (how: a crash's signal), `request` (of apps whose traffic `net capture` records).
+- **Only what is new:** give an answer's `next` as `since` the next time. Without `since`: the last minute. `--wait S`
+  (`wait_s`) waits for the first event.
+- **Kept** on this computer while the phone runs (the last 1,000 or more lines): an app that crashed or is suspended is in it too.
+- **Limits:** a toast is a small view put over the app's page or window that goes again within 15 s, as UIKit and React
+  Native toast libraries make them; one drawn inside a SwiftUI view is not seen. On a [retail device](RETAIL.md) `launch`
+  and `exit` are missing: they come from the simulator's launchd log. SwiftUI's pages show up when they are
+  pushed, presented or a tab.
+
 ### Flows
 
 A flow is a test written as a file of steps that can be run, shrunk and recorded (`tools/launcher/core/src/flow.rs`):
@@ -506,6 +533,7 @@ their recent calls.
 | Network | `net_capture`, `net_log`, `net_request`, `net_mock` (an app's requests with headers, bodies and timings, and mock answers; no proxy: [protocols/NET.md](../protocols/NET.md)) |
 | Screen as text and actions | `snapshot`, `tap`, `long_press`, `type`, `fill`, `set_value`, `drag`, `key`, `scroll`, `scroll_to`, `swipe`, `pinch`, `wait_for`, `expect`, `wait`, `batch`, `press`, `open_url`, `screenshot` |
 | Flows (tests as files of steps; [Flows](#flows)) | `flow_run`, `flow_shrink`, `flow_record` |
+| What happened ([events](#what-happened)) | `events` |
 | Accessibility Inspector | `ax_inspect`, `ax_audit`, `ax_action` |
 | Hardware | `sim_button`, `sim_crown`, `sim_fold`, `sim_shake`, `sim_orientation`, `sim_biometric` (`wait`: seconds to wait for the app's Face ID / Touch ID prompt before a `match` / `nomatch`, which only a prompt already up hears; the answer's `prompt` says whether it was up), `sim_gamepad`, `sim_pointer`, `sim_system` (`lock` / `unlock`: checked against SpringBoard's own word; `phones_list`, `app_state` and `snapshot` say `locked`), `sim_keyboard`, `sim_memory_warning` |
 | Device services (as simctl) | `sim_location`, `sim_privacy`, `sim_push`, `sim_addmedia`, `sim_appinfo`, `sim_getenv`, `sim_install_app_data` (an .xcappdata into the app's container), `sim_logverbose`, `sim_upgrade` (a newer OS version), `sim_diagnose` (an archive for a bug report) |

@@ -14,6 +14,8 @@ NSArray* simax_engine_elements(UIView* v);
 NSArray* simax_unity_elements(UIView* v);
 NSDictionary* simax_unity_type(NSDictionary* req);
 NSDictionary* simax_unity_activate(NSString* oid);
+// simax_events.m
+void simax_events_start(const char* dir, const char* udid);
 // simax_pixels.m, simax_lists.m
 NSString* simax_pixel_kind(UIView* v);
 void simax_pixels_note(NSMutableArray* out, UIView* v, CGRect f, int win, CGRect screen);

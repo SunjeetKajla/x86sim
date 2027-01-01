@@ -132,6 +132,11 @@ Agents (read the screen as text, act on elements; same core as the MCP server's 
   ps [FILTER] [--sort pid|name|cpu|rss|pss] [--json]
                        the phone's processes: pid inside the phone, Linux pid, RSS / PSS, CPU %, state, name, launchd
                        label; FILTER: a pid or part of a name, label, bundle id or path
+  events [--since 30s|NEXT] [--kinds KIND,...] [--wait S] [--json]
+                       what happened, in order, also what is gone from the screen again: screen (a page came up), alert
+                       (its text and buttons), toast (a message that went by itself), keyboard, banner (a notification),
+                       launch, exit (how an app ended), request (of apps net capture records). The last minute, or
+                       since an earlier answer's "next"; --wait: up to S seconds for something to happen
   press BUTTON | open URL
                        a hardware button / a URL, answering with the screen
   ax-inspect [TARGET | X Y] [--json]

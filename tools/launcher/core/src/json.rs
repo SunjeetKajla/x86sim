@@ -59,6 +59,7 @@ mod tests {
             "net-capture" => net::CaptureSet,
             "net-log" => net::Log,
             "net-request" => net::Request,
+            "events" => events::Events,
             "flow-run" => flow::Report,
             "flow-shrink" => flow::Shrunk,
             "flow-suite" => maestro::Suite,

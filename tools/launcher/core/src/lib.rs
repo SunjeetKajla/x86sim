@@ -83,6 +83,7 @@ pub mod discover;
 pub mod ddmin;
 pub mod dyldcache;
 /// a command's failure with its exit status (x86sim ctl)
+pub mod events;
 pub mod exit;
 pub mod features;
 #[cfg(test)]

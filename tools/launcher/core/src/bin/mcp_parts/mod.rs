@@ -27,6 +27,10 @@ mod mcp_profile;
 // ---- device services (simctl location / privacy / push / addmedia): sim_location, sim_privacy, sim_push, sim_addmedia ----
 #[path = "services.rs"]
 mod mcp_services;
+// ---- what happened on a phone: events ----
+#[path = "events.rs"]
+mod mcp_events;
+
 // ---- network capture of native apps: net_capture, net_log, net_request, net_mock ----
 #[path = "net.rs"]
 mod mcp_net;
@@ -248,6 +252,7 @@ const FAMILIES: &[Family] = &[
     family(mcp_debug::tools, |n, a, p| json_answer(mcp_debug::call(n, a, p))),
     family(mcp_profile::tools, |n, a, p| text_answer(mcp_profile::call(n, a, p))),
     family(mcp_services::tools, |n, a, p| json_answer(mcp_services::call(n, a, p))),
+    family(mcp_events::tools, |_, a, p| text_answer(mcp_events::call(a, p))),
     family(mcp_net::tools, |n, a, p| text_answer(mcp_net::call(n, a, p))),
     family(mcp_testkit::tools, |n, a, p| json_answer(mcp_testkit::call(n, a, p))),
     Family { tools: mcp_actions::tools, call: |n, a, p| mcp_actions::call(n, a, p).map(|r| r.map(|t| Answer::Text(t, None))), extends: mcp_actions::extends },
@@ -998,7 +1003,7 @@ const INSTRUCTIONS: &str = "x86Sim runs iPhone, iPad, Apple TV, Apple Watch and 
 #[rustfmt::skip]
 const READ_ONLY: &[&str] = &[
         "phones_list", "sim_status", "features_list", "feature_get", "sim_devices", "aot_status", "snapshot", "screenshot", "wait_for", "expect", "wait",
-        "app_list", "app_state", "app_logs", "ax_inspect", "ax_audit", "sim_processes", "pool_status", "net_log", "net_request", "web_targets",
+        "app_list", "app_state", "app_logs", "ax_inspect", "ax_audit", "sim_processes", "pool_status", "events", "net_log", "net_request", "web_targets",
         "web_console", "web_dom", "web_network", "share_status", "sim_appinfo", "sim_getenv", "sim_pairs", "host_check", "dev_status", "dev_projects",
         "sim_screenshot", "sim_diagnose",
     ];
