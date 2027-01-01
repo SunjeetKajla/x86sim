@@ -34,7 +34,7 @@ what it writes. While a system is prepared, the download and the result are both
 for the Mac, 33 GB for the iPhone.
 
 **Memory:** plan for 16 GB, better 32. An iPhone uses about 5 GB while it runs, and gives some of that back when idle.
-The first start of a new iPhone or iPad can briefly take 16 to 19 GB.
+The first start of a new iPhone takes about 7 GB; that of a new iPad can briefly take 16 to 19 GB.
 
 ## Start one
 
