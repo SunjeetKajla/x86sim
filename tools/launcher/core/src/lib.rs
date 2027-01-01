@@ -135,6 +135,7 @@ pub mod profile;
 pub mod record;
 pub mod macho;
 /// Screenshots that point at elements: marks (outlines with refs), one element cropped
+pub mod maestro;
 pub mod marks;
 /// MCP resources (x86sim://device/NAME/snapshot, ...) and built-in prompts
 pub mod mcpres;

@@ -258,6 +258,17 @@ fn retail_remove(dev: &Path, bundle_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// An installed app as if newly installed: uninstalled, which deletes its data, and installed again from a copy of its
+/// bundle (what Maestro's clearState does on a simulator)
+pub fn clear(inst: &Instance, bundle_id: &str) -> Result<()> {
+    let app = crate::simctl::container(&Dev::of(inst), bundle_id, "app")?.pop().context("the app's bundle")?;
+    let work = crate::dev::tempdir(&crate::aot::scratch(), "clear-app")?;
+    let copy = work.0.join(Path::new(&app).file_name().context("the app's bundle")?);
+    crate::fsx::copy_tree(Path::new(&app), &copy, crate::fsx::How::default())?;
+    uninstall(inst, bundle_id)?;
+    install(inst, &copy).map(drop)
+}
+
 /// Whether `p`, which the device named, is a container folder right in `root` (no way up in it): only such a folder is
 /// deleted
 fn is_container(p: &Path, root: &str) -> bool {

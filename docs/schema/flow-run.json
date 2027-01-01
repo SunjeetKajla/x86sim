@@ -63,7 +63,7 @@
           ]
         },
         "status": {
-          "description": "passed, failed, or skipped (not run: an earlier step failed)",
+          "description": "passed, failed, or skipped (not run: an earlier step failed; a Maestro command whose condition was not met).\nMaestro flows also: warned (failed, but the command is optional or was tried again)",
           "type": "string"
         },
         "step": {

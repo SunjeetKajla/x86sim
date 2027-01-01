@@ -387,7 +387,8 @@ pub struct StepResult {
     pub n: usize,
     /// the step in one line (`tap "General"`), or its `name`
     pub step: String,
-    /// passed, failed, or skipped (not run: an earlier step failed)
+    /// passed, failed, or skipped (not run: an earlier step failed; a Maestro command whose condition was not met).
+    /// Maestro flows also: warned (failed, but the command is optional or was tried again)
     pub status: String,
     pub ms: u64,
     /// the first line of its answer
@@ -547,6 +548,7 @@ impl Report {
             let st = match s.status.as_str() {
                 "passed" => "ok",
                 "failed" => "FAIL",
+                "warned" => "warn",
                 _ => "skip",
             };
             let n = if s.n == 0 { "setup".to_string() } else { s.n.to_string() };
@@ -561,9 +563,10 @@ impl Report {
         };
         self.setup.iter().chain(&self.steps).for_each(|s| line(&mut o, s));
         let ran = self.steps.iter().filter(|s| s.status != "skipped").count();
+        let warned = self.steps.iter().filter(|s| s.status == "warned").count();
         let passed = self.steps.iter().filter(|s| s.status == "passed").count();
         o += &match &self.failure {
-            None => format!("passed: {passed} step(s) in {:.1} s\n", self.ms as f64 / 1000.0),
+            None => format!("passed: {passed} step(s) in {:.1} s{}\n", self.ms as f64 / 1000.0, if warned > 0 { format!(", {warned} with a warning") } else { String::new() }),
             Some(f) if f.step == 0 => format!("FAILED in the {}: {} ({:.1} s)\n", if f.kind == "setup" { "setup" } else { "flow file" }, f.error.lines().next().unwrap_or(""), self.ms as f64 / 1000.0),
             Some(f) => format!("FAILED at step {} ({}, {}): {} of {} step(s) passed, {} not run ({:.1} s)\n", f.step, f.tool, f.kind, passed, self.steps.len(), self.steps.len() - ran, self.ms as f64 / 1000.0),
         };
@@ -572,19 +575,22 @@ impl Report {
 
     /// As JUnit XML (CI's test reports): the flow a testsuite, each step a testcase (the setup one before them)
     pub fn junit(&self) -> String {
+        junit(std::slice::from_ref(self))
+    }
+
+    /// Its testsuite, and how many tests, failures and skipped ones are in it
+    fn testsuite(&self) -> (String, [usize; 3]) {
         use crate::xctest::report::{xml_attr, xml_text};
         let all: Vec<&StepResult> = self.setup.iter().chain(&self.steps).collect();
         let failures = all.iter().filter(|s| s.status == "failed").count();
         let skipped = all.iter().filter(|s| s.status == "skipped").count();
         let mut o = format!(
-            "<?xml version='1.0' encoding='utf-8'?>\n<testsuites name=\"x86sim flow\" tests=\"{}\" failures=\"{failures}\" skipped=\"{skipped}\" time=\"{:.3}\">\n  <testsuite name=\"{}\" tests=\"{}\" failures=\"{failures}\" errors=\"0\" skipped=\"{skipped}\" time=\"{:.3}\">\n",
-            all.len(),
-            self.ms as f64 / 1000.0,
+            "  <testsuite name=\"{}\" tests=\"{}\" failures=\"{failures}\" errors=\"0\" skipped=\"{skipped}\" time=\"{:.3}\">\n",
             xml_attr(&self.flow),
             all.len(),
             self.ms as f64 / 1000.0
         );
-        for s in all {
+        for s in &all {
             let name = if s.n == 0 { format!("setup: {}", s.step) } else { format!("{}. {}", s.n, s.step) };
             let head = format!("    <testcase classname=\"{}\" name=\"{}\" time=\"{:.3}\"", xml_attr(&self.flow), xml_attr(&name), s.ms as f64 / 1000.0);
             o += &match s.status.as_str() {
@@ -593,12 +599,23 @@ impl Report {
                     let body = format!("{err}{}", s.screen.as_deref().map(|sc| format!("\n\nscreen then:\n{sc}")).unwrap_or_default());
                     format!("{head}>\n      <failure message=\"{}\">{}</failure>\n    </testcase>\n", xml_attr(err.lines().next().unwrap_or("")), xml_text(&body))
                 }
-                "skipped" => format!("{head}>\n      <skipped message=\"an earlier step failed\" />\n    </testcase>\n"),
+                "skipped" => format!("{head}>\n      <skipped message=\"{}\" />\n    </testcase>\n", xml_attr(s.output.as_deref().unwrap_or("an earlier step failed"))),
                 _ => format!("{head} />\n"),
             };
         }
-        o + "  </testsuite>\n</testsuites>\n"
+        (o + "  </testsuite>\n", [all.len(), failures, skipped])
     }
+}
+
+/// The reports of one run as JUnit XML, a testsuite each
+pub fn junit(reports: &[Report]) -> String {
+    let suites: Vec<(String, [usize; 3])> = reports.iter().map(Report::testsuite).collect();
+    let [tests, failures, skipped] = [0, 1, 2].map(|i| suites.iter().map(|s| s.1[i]).sum::<usize>());
+    let secs = reports.iter().map(|r| r.ms).sum::<u64>() as f64 / 1000.0;
+    format!(
+        "<?xml version='1.0' encoding='utf-8'?>\n<testsuites name=\"x86sim flow\" tests=\"{tests}\" failures=\"{failures}\" skipped=\"{skipped}\" time=\"{secs:.3}\">\n{}</testsuites>\n",
+        suites.iter().map(|s| s.0.as_str()).collect::<String>()
+    )
 }
 
 /// `x86sim flow shrink --json`, MCP flow_shrink: the smallest sub-flow found that still fails

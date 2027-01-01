@@ -264,6 +264,44 @@ curl http://127.0.0.1:8100/status        # from the host, once the runner prints
   /sys/fs/cgroup/.../x86sim-<pid>.scope/memory.stat` growing by hundreds of MB a minute on an idle phone shows the
   eviction.
 
+### Maestro flows
+
+`x86sim flow run` takes the YAML tests of [Maestro](https://maestro.dev) (`.yaml`, `.yml`, or a folder of them; MCP
+`flow_run` with `file`), without Maestro, a Mac or a driver app on the device (`tools/launcher/core/src/maestro.rs`):
+
+```sh
+x86sim --phone qa flow run .maestro/login.yaml -e USERNAME=ann -e PASSWORD=secret [--junit report.xml] [--json]
+x86sim --phone qa flow run .maestro --include-tags smoke --exclude-tags slow
+```
+
+- **A folder** runs the flows its `config.yaml` chooses, as `maestro test` does: `flows` (default: the folder's own
+  files), `includeTags`, `excludeTags`, `executionOrder` (`flowsOrder`, `continueOnFailure`).
+- **Before the first command** every file is read, also those of `runFlow`, and every command checked. What x86Sim
+  cannot do fails the flow with nothing run, except under `when: platform: Android` (or Web).
+- **Commands mean what they mean in Maestro** (its source is the reference): `text` and `id` are regular expressions
+  that match the whole text; an element is looked for for 17 s from the last action on, 7 s when `optional` or in a
+  condition; `launchApp` stops the app and grants every permission unless told otherwise, and the app's question about
+  notifications is answered to match; `clearState` installs the app anew; `back` and airplane mode do nothing on iOS.
+- **`${...}`**: a variable's name works by itself. Anything else, `evalScript` and `runScript` is JavaScript and runs in
+  Node (`node` in PATH), with `output`, `maestro.copiedText`, `maestro.platform`, `http`, `json` and `console.log`.
+  Variables come from `-e`, the `env` of a flow or command, and `MAESTRO_*` in the environment.
+- **The report** is a flow's ([Flows](AGENT-TOOLS.md#flows)): a line per command, indented inside `runFlow`, `repeat` and
+  `retry`; `warned` marks a command that failed but was `optional` or tried again, `skipped` one whose condition was not
+  met. Commands are shown as written, so a password given with `-e` is not in it. Exit 1 when a flow fails.
+
+What differs from Maestro:
+
+| | x86Sim |
+|---|---|
+| AI commands (`assertWithAI`, `assertNoDefectsWithAI`, `extractTextWithAI`), web flows (`url`, `css`), `faker` | not available |
+| Regular expressions | no lookahead, lookbehind or `\p{...}` in a selector (an error); any-case matching of a pattern only for ASCII letters (plain text: all) |
+| `childOf`, `containsChild`, `containsDescendants` | the screen is a list of accessibility elements, not the view tree: an element is a child when its frame is inside the other's, and a container that is no accessibility element cannot be named |
+| A row's texts | one element here (`Model Name, iPhone 17 Pro`), one each in Maestro: a selector's text also matches such a part, when no element matches as a whole |
+| Which match comes first | an alert over the app before the app, the status bar last, elements a touch cannot reach after those it can |
+| `takeScreenshot`, `startRecording` | written to the current folder |
+| `assertScreenshot` | `screen_compare`'s rule (a pixel differs by more than 8 of 255 in a channel); `thresholdPercentage` is the share of pixels that must match |
+| `flow shrink`, `flow record` | our own flow files only |
+
 ### Several devices at once (shards)
 
 x86Sim's own, not Xcode's (Xcode spreads a run over clones of one device: `--parallel-testing`, kept as Xcode does

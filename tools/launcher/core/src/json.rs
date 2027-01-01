@@ -61,6 +61,7 @@ mod tests {
             "net-request" => net::Request,
             "flow-run" => flow::Report,
             "flow-shrink" => flow::Shrunk,
+            "flow-suite" => maestro::Suite,
             "walk" => walk::Map,
             "device-delete" => devdelete::Deleted,
             "device-prune" => devdelete::Pruned,
