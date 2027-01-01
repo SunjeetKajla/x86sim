@@ -130,10 +130,13 @@ A retail device draws with the host's GPU where it has one, through iDroid's pat
   fifth minute; two later ones had not, and the cause is not known. The list of GPUs comes from mtlvk: without it a
   boot says so (`retail: no GPU list`) and draws in software. On Dozen, gpu-host keeps the GPU awake
   between frames as mtlvk does (`GPU_KEEPALIVE_MS`, 10 ms; `MTLVK_GPU_KEEPALIVE_MS` sets it).
-- The device is told that its GPU shares the CPU's memory (`hasUnifiedMemory`), as every iPhone's, iPad's, Watch's,
-  Apple TV's and Apple silicon Mac's does, also where the host's GPU has memory of its own (NVIDIA, a discrete AMD):
-  `build/retail-patches/reims-vgpu/device-an-arm64-guest-s-gpu-shares-the-cpu-s-memory.patch`. Told the host's answer,
-  0.24.0's iPhone drew its labels as noise and Maps in red on an RTX 5090.
+- An iPhone, iPad, Watch, Apple TV and Vision Pro are told that their GPU shares the CPU's memory
+  (`hasUnifiedMemory`), as all of theirs do, also where the host's GPU has memory of its own (NVIDIA, a discrete AMD):
+  `X86SIM_GPU_ONE_MEMORY`, set by the launcher and read by
+  `build/retail-patches/reims-vgpu/device-the-host-says-the-guest-s-gpu-shares-the-cpu-s-memory.patch`. Told the
+  host's answer, 0.24.0's iPhone drew its labels as noise and Maps in red on an RTX 5090. A Mac is told the host's
+  answer: its programs make `Managed` buffers, which are two copies on such a GPU, and told of one they do not say
+  what they wrote, which tore its pictures.
 - Frames come back over ikernel's panel link into the frame ring. There is no window, and the library is built
   headless.
 
