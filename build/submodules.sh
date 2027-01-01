@@ -10,7 +10,7 @@ for name in \
 	src/external/dynarmic \
 	src/external/xcbuild \
 	src/external/swift-foundation src/external/swift-cmark src/external/swift-crypto src/external/swift-log \
-	src/external/swift-runtime-headers src/external/OpenSwiftUI src/external/OpenAttributeGraph \
+	src/external/swift-runtime src/external/swift-runtime-headers src/external/OpenSwiftUI src/external/OpenAttributeGraph \
 	src/external/OpenCombine src/external/OpenCoreGraphics src/external/OpenObservation src/external/OpenRenderBox \
 	src/external/swift-system src/external/swift-argument-parser src/external/Quesa \
 	overlays/AssetKit/vendor/AssetKit overlays/AssetKit/vendor/swift-png overlays/AssetKit/vendor/h \
