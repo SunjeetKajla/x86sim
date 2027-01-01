@@ -515,6 +515,27 @@ fn run(mut c: Command) -> Result<()> {
     Ok(())
 }
 
+/// Runs rcodesign on several bundles that don't contain each other, up to six at a time; the first failure is the error
+fn run_all(commands: Vec<Command>) -> Result<()> {
+    let n = std::thread::available_parallelism().map_or(1, |n| n.get()).min(6);
+    let queue = std::sync::Mutex::new(commands.into_iter());
+    std::thread::scope(|s| {
+        let workers: Vec<_> = (0..n)
+            .map(|_| {
+                s.spawn(|| loop {
+                    let Some(c) = queue.lock().unwrap().next() else { return Ok(()) };
+                    if let Err(e) = run(c) {
+                        // nothing new is started; the others finish the one they are at
+                        queue.lock().unwrap().by_ref().for_each(drop);
+                        return Err(e);
+                    }
+                })
+            })
+            .collect();
+        workers.into_iter().map(|w| w.join().expect("a signing thread")).collect()
+    })
+}
+
 /// Signs APP inside-out with the identity in SIGN_DIR (key.pem, cert.der, entitlements.plist, <Ext>-entitlements.plist):
 /// each framework, each extension with its own entitlements, then the app, so its seal covers signed nested code
 pub fn sign_app(app: &Path, sign_dir: &Path, team: &str) -> Result<()> {
@@ -528,13 +549,9 @@ pub fn sign_app(app: &Path, sign_dir: &Path, team: &str) -> Result<()> {
         c.arg(target);
         c
     };
-    for fw in super::glob_dir(&app.join("Frameworks"), "", ".framework") {
-        run(base(&fw, None))?;
-    }
-    for appex in super::stamp::bundles(app).into_iter().skip(1) {
-        let ent = sign_dir.join(format!("{}-entitlements.plist", appex.file_stem().unwrap().to_string_lossy()));
-        run(base(&appex, Some(ent)))?;
-    }
+    run_all(super::glob_dir(&app.join("Frameworks"), "", ".framework").iter().map(|fw| base(fw, None)).collect())?;
+    let ent = |appex: &Path| sign_dir.join(format!("{}-entitlements.plist", appex.file_stem().unwrap().to_string_lossy()));
+    run_all(super::stamp::bundles(app).iter().skip(1).map(|x| base(x, Some(ent(x)))).collect())?;
     run(base(app, Some(sign_dir.join("entitlements.plist"))))
 }
 
@@ -558,11 +575,12 @@ pub fn sign_dev(app: &Path, ipa: &Path, dev: &Path) -> Result<()> {
     };
     let mut nested = super::glob_dir(&app.join("Frameworks"), "", ".framework");
     nested.extend(super::glob_dir(&app.join("Frameworks"), "", ".dylib"));
-    for f in nested {
+    let sign = |f: &PathBuf| {
         let mut c = signer();
-        c.arg(&f);
-        run(c)?;
-    }
+        c.arg(f);
+        c
+    };
+    run_all(nested.iter().map(sign).collect())?;
     for b in super::stamp::bundles(&app).into_iter().skip(1).chain([app.clone()]) {
         let id = dict(&b.join("Info.plist"))?.get("CFBundleIdentifier").and_then(Value::as_string).context("no CFBundleIdentifier")?.to_string();
         let prof = dev.join(format!("{id}.mobileprovision"));
