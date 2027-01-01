@@ -13,6 +13,7 @@
 //!   third-party app whose capture is on, as on a simulator; their folder is [`HOME`]/x86sim-net (crate::net::dir).
 //!   In webinspectord it listens at [`RWI`] for Web Inspector's debuggers (simshim_rwi.c; crate::rwi), which the boot
 //!   turns on ([`WEB_INSPECTOR`]), as a simulator has it.
+//! - later, which launchd starts as root when an app needs a feature on auto ([`super::services`]).
 //! - libsimpair, in the daemons that talk to a paired device, while the device is in a pair ([`super::pair`]).
 //! A Mac has openurl (its app commands: host/openurl/mac.m) and macax, which answers for simax ([`install_mac`]).
 use anyhow::Result;
@@ -44,7 +45,7 @@ const CAROUSEL: &str = "/private/var/mobile/Library/Preferences/com.apple.Carous
 const BRIDGE: &str = "/private/var/mobile/Library/Preferences/com.apple.Bridge.plist";
 
 /// (the build, relative to the checkout, OS being the system's ([`os`]); where it goes in the guest)
-const PARTS: [(&str, &str); 13] = [
+const PARTS: [(&str, &str); 14] = [
     ("host/openurl/arm64-OS/openurl", "/usr/libexec/x86sim/openurl"),
     ("host/simshim/arm64-OS/libsimshim.dylib", "/usr/lib/x86sim/libsimshim.dylib"),
     ("host/simax/arm64-OS/libsimax.dylib", "/usr/lib/x86sim/libsimax.dylib"),
@@ -60,6 +61,7 @@ const PARTS: [(&str, &str); 13] = [
     ("host/idroid/arm64-OS/idroid-dns", "/usr/libexec/idroid-dns"),
     ("host/macax/arm64-OS/macax", "/usr/libexec/x86sim/macax"),
     ("host/simpair/arm64-OS/libsimpair.dylib", "/usr/lib/x86sim/libsimpair.dylib"),
+    ("host/later/arm64-OS/later", LATER),
 ];
 
 /// The system log's reader (crate::simctl, `x86sim log`)
@@ -75,6 +77,10 @@ const APP_PARTS: [(&str, usize, &str, &str, &str); 6] = [
     ("arkit", 6, "X86SIM_FEATURES_DYLIB", "X86SIM_ARKIT", "1"),
     ("bluetooth", 6, "X86SIM_FEATURES_DYLIB", "X86SIM_BT_SERVICE", BLUETOOTH),
 ];
+
+/// What loads services on demand (crate::retail::services), as root; its label and Mach service
+pub const LATER: &str = "/usr/libexec/x86sim/later";
+const LATER_JOB: &str = "com.x86sim.later";
 
 /// The virtual Bluetooth radio's label and Mach service (host/bluetoothsim): iOS's own bluetoothd keeps its own
 const BLUETOOTH: &str = "com.x86sim.bluetoothsim";
@@ -154,7 +160,7 @@ pub fn install(root: &Path, dev: &Path, driver: super::Driver) -> Result<()> {
     if !of(PARTS[0].0).is_file() {
         // (iDroid's own are not only from here)
         let ours = PARTS.iter().filter(|p| !p.1.contains("idroid")).map(|p| at(root, p.1));
-        for p in ours.chain([job(root, OPENURL), job(root, BLUETOOTH)]) {
+        for p in ours.chain([job(root, OPENURL), job(root, BLUETOOTH), job(root, LATER_JOB)]) {
             let _ = std::fs::remove_file(p);
         }
         return Ok(());
@@ -184,6 +190,11 @@ pub fn install(root: &Path, dev: &Path, driver: super::Driver) -> Result<()> {
     // x86Sim's own app commands (own.m): Apple's CoreSimulatorBridge is a simulator's
     let always = [("RunAtLoad", true.into()), ("KeepAlive", true.into()), ("ProcessType", "Interactive".into())];
     put_job(root, OPENURL, PARTS[0].1, &[("HOME", HOME), ("X86SIM_BRIDGE", "own")], &always)?;
+    // (launchd starts it for each request; idle, it is no process)
+    if of(PARTS[13].0).is_file() {
+        let service = plist::Value::Dictionary([(LATER_JOB.to_string(), plist::Value::from(true))].into_iter().collect());
+        put_job(root, LATER_JOB, LATER, &[], &[("MachServices", service), ("UserName", "root".into())])?;
+    }
     // (started by the first app that looks for it)
     if app_env(root, dev).contains_key("X86SIM_BT_SERVICE") {
         let service = plist::Value::Dictionary([(BLUETOOTH.to_string(), plist::Value::from(true))].into_iter().collect());

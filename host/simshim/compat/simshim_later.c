@@ -3,13 +3,16 @@
 // that asks for one of these services gets the feature's jobs loaded first, here, and then its connection as ever.
 // Apple's daemons and SpringBoard ask for them at every boot too, without anybody using them: for those they are not
 // there, as with the feature switched off. Once loaded a job stays until the next boot (idle, jetsam ends its process).
+// A simulator's launchctl loads them. A retail iPhone's or iPad's firmware has none, and its apps may not ask launchd:
+// there host/later does, as root, which launchd starts for the request (core retail/services.rs writes its list).
 #include <TargetConditionals.h>
-#if TARGET_OS_IOS   // the only kind of simulator with features on auto
+#if TARGET_OS_IOS   // the only kind of device with features on auto
 #include "simshim_real.h"
 #include <dispatch/dispatch.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <libkern/OSCacheControl.h>
 #include <mach/mach.h>
 #include <mach-o/dyld.h>
 #include <spawn.h>
@@ -19,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -33,8 +37,13 @@ extern xpc_session_t xpc_session_create_mach_service(const char* name, dispatch_
 extern kern_return_t bootstrap_look_up(mach_port_t bp, const char* name, mach_port_t* port);
 extern kern_return_t bootstrap_look_up2(mach_port_t bp, const char* name, mach_port_t* port, pid_t pid, uint64_t flags);
 
-static char g_dir[PATH_MAX];   // <device>/LaunchDaemons-later
-static char* g_list;           // its "services" file: "S <service> <feature>" and "J <feature> <label>" lines; NULL: nothing to do
+static char g_dir[PATH_MAX];   // <device>/LaunchDaemons-later; a retail device's: RETAIL_DIR
+static char* g_list;           // its "services" file: "S <service> <feature>" and "J <feature> <label>" lines; a retail device's:
+                               // "S <service> <label>" alone; NULL: nothing to do
+
+#if SIMSHIM_RETAIL
+#define RETAIL_DIR "/private/var/x86sim/later"
+#endif
 
 // The user's apps, tests and extensions (outside the runtime) and the runtime's own apps, but for its UI services that
 // are always up and its extensions (at every boot Wallet's and Screen Time's widgets ask, shown or not)
@@ -42,23 +51,41 @@ static bool asks_for_a_user(void)
 {
 	static const char* const shell[] = {"InputUI", "PosterBoard", "WidgetRenderer_Default", "WidgetRenderer_Activities", "Spotlight"};
 	char exe[PATH_MAX]; uint32_t n = sizeof exe;
-	const char* root = getenv("SIMULATOR_ROOT");
-	if (!root || _NSGetExecutablePath(exe, &n))
+	if (_NSGetExecutablePath(exe, &n))
 		return false;
 	for (unsigned i = 0; i < sizeof shell / sizeof *shell; i++)
 		if (!strcmp(getprogname(), shell[i]))
 			return false;
-	return strncmp(exe, root, strlen(root)) || (strstr(exe + strlen(root), "/Applications/") && !strstr(exe, ".appex/"));
+#if SIMSHIM_RETAIL
+	// (Weather's widget is where the user's apps are: what Apple's own extensions ask for does not count there either.) A
+	// service that runs because an app asked for it asks for that app
+	const char* label = getenv("XPC_SERVICE_NAME");
+	if (strstr(exe, ".appex/"))
+		return label && strncmp(label, "com.apple.", 10);
+	if (strstr(exe, "/containers/Bundle/Application/") || !strncmp(exe, "/Applications/", 14))
+		return true;
+	char loaded[PATH_MAX];
+	return label && *label && snprintf(loaded, sizeof loaded, RETAIL_DIR "/loaded-%s", label) < (int) sizeof loaded && !access(loaded, F_OK);
+#else
+	const char* root = getenv("SIMULATOR_ROOT");
+	return root && (strncmp(exe, root, strlen(root)) || (strstr(exe + strlen(root), "/Applications/") && !strstr(exe, ".appex/")));
+#endif
 }
 
 static void later_read(void* unused)
 {
-	const char* data = getenv("SIMULATOR_SHARED_RESOURCES_DIRECTORY");
 	char p[PATH_MAX]; struct stat st; int fd;
 	(void) unused;
-	if (!data || !asks_for_a_user())
+	if (!asks_for_a_user())
+		return;
+#if SIMSHIM_RETAIL
+	snprintf(g_dir, sizeof g_dir, "%s", RETAIL_DIR);
+#else
+	const char* data = getenv("SIMULATOR_SHARED_RESOURCES_DIRECTORY");
+	if (!data)
 		return;
 	snprintf(g_dir, sizeof g_dir, "%s/../LaunchDaemons-later", data);
+#endif
 	snprintf(p, sizeof p, "%s/services", g_dir);
 	if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
 		return;
@@ -70,6 +97,40 @@ static void later_read(void* unused)
 	close(fd);
 }
 
+#if SIMSHIM_RETAIL
+static __typeof__(&xpc_connection_create_mach_service) g_connection;   // the real ones, past shim_enter's jump
+static __typeof__(&xpc_session_create_mach_service) g_session;
+typedef void* xpc_object_t;
+extern xpc_object_t xpc_dictionary_create(const char* const* keys, const xpc_object_t* values, size_t n);
+extern void xpc_dictionary_set_string(xpc_object_t d, const char* key, const char* value);
+extern xpc_object_t xpc_connection_send_message_with_reply_sync(xpc_connection_t c, xpc_object_t m);
+extern void xpc_connection_set_event_handler(xpc_connection_t c, void (^h)(xpc_object_t));
+extern void xpc_connection_resume(xpc_connection_t c);
+extern void xpc_connection_cancel(xpc_connection_t c);
+extern void xpc_release(xpc_object_t o);
+
+// Has host/later load the one job that has the service, unless it did already (its "loaded-<label>")
+static void later_load(const char* service, const char* label)
+{
+	char done[PATH_MAX];
+	snprintf(done, sizeof done, "%s/loaded-%s", g_dir, label);
+	if (!g_connection || !access(done, F_OK))
+		return;
+	xpc_connection_t c = g_connection("com.x86sim.later", NULL, 0);
+	if (!c)
+		return;
+	xpc_connection_set_event_handler(c, ^(xpc_object_t e) { (void) e; });
+	xpc_connection_resume(c);
+	xpc_object_t m = xpc_dictionary_create(NULL, NULL, 0);
+	xpc_dictionary_set_string(m, "service", service);
+	xpc_object_t r = xpc_connection_send_message_with_reply_sync(c, m);
+	if (r)
+		xpc_release(r);
+	xpc_release(m);
+	xpc_connection_cancel(c);
+	xpc_release(c);
+}
+#else
 // Loads the feature's jobs that are still there, all with one launchctl, one process at a time
 static void later_load(const char* service, const char* feature)
 {
@@ -106,17 +167,18 @@ static void later_load(const char* service, const char* feature)
 		free(argv[--n]);
 	close(fd);
 }
+#endif
 
 static void later_need(const char* service)
 {
 	static dispatch_once_t once;
-	char line[256], feature[64] = "";
+	char line[256], feature[128] = "";   // (a retail device's: the job's label)
 	dispatch_once_f(&once, NULL, later_read);
 	if (!g_list || !service)
 		return;
 	const int k = snprintf(line, sizeof line, "\nS %s ", service);
 	const char* at = k < (int) sizeof line ? strstr(g_list, line) : NULL;
-	if (at && sscanf(at + k, "%63[^\n]", feature) == 1)
+	if (at && sscanf(at + k, "%127[^\n]", feature) == 1)
 		later_load(service, feature);
 }
 
@@ -124,16 +186,71 @@ static xpc_connection_t shim_later_connection(const char* name, dispatch_queue_t
 {
 	if (!(flags & 1 /* XPC_CONNECTION_MACH_SERVICE_LISTENER */))
 		later_need(name);
+#if SIMSHIM_RETAIL
+	return g_connection(name, q, flags);
+#else
 	return SHIM_REAL(xpc_connection_create_mach_service)(name, q, flags);
+#endif
 }
-DYLD_INTERPOSE(shim_later_connection, xpc_connection_create_mach_service)
 
 static xpc_session_t shim_later_session(const char* name, dispatch_queue_t q, uint64_t flags, xpc_rich_error_t* err)
 {
 	later_need(name);
+#if SIMSHIM_RETAIL
+	return g_session(name, q, flags, err);
+#else
 	return SHIM_REAL(xpc_session_create_mach_service)(name, q, flags, err);
+#endif
 }
+
+#if SIMSHIM_RETAIL
+// In a shipped device's shared cache the libraries call each other directly (NSXPCConnection jumps into libxpc), past
+// every pointer dyld's interposing replaces. So these two functions are entered through a jump to ours, in the programs
+// that ask for a user. Returns the way around it: the four instructions the jump took the place of, then the rest of the
+// function; NULL, and nothing changed, where one of them depends on its address.
+static void* shim_enter(void* fn, void* ours)
+{
+	uint32_t* at = (uint32_t*) ((uintptr_t) fn & 0xfffffffffull);   // (without a pointer signature)
+	const size_t page = (size_t) getpagesize();
+	const uintptr_t from = (uintptr_t) at & ~(page - 1), to = ((uintptr_t) (at + 4) + page - 1) & ~(page - 1);
+	for (int i = 0; i < 4; i++)
+		if ((at[i] & 0x1f000000) == 0x10000000 || (at[i] & 0x7c000000) == 0x14000000 || (at[i] & 0xff000000) == 0x54000000 ||
+		    (at[i] & 0x7c000000) == 0x34000000 || (at[i] & 0x3b000000) == 0x18000000)   // adr(p), b / bl, b.cond, cb(n)z / tb(n)z, ldr =
+			return NULL;
+	uint32_t* around = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	if (around == MAP_FAILED)
+		return NULL;
+	const uint32_t jump[2] = {0x58000050, 0xd61f0200};   // ldr x16, .+8; br x16; the address
+	const void* rest = at + 4;
+	memcpy(around, at, 16);
+	memcpy(around + 4, jump, 8);
+	memcpy(around + 6, &rest, 8);
+	if (mprotect(around, page, PROT_READ | PROT_EXEC) ||
+	    vm_protect(mach_task_self(), from, to - from, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY)) {
+		munmap(around, page);
+		return NULL;
+	}
+	memcpy(at + 2, &ours, 8);
+	memcpy(at, jump, 8);
+	vm_protect(mach_task_self(), from, to - from, 0, VM_PROT_READ | VM_PROT_EXECUTE);
+	sys_icache_invalidate(around, 32);
+	sys_icache_invalidate(at, 16);
+	return around;
+}
+
+__attribute__((constructor)) static void shim_later_init(void)   // before the program has other threads
+{
+	if (!asks_for_a_user() || access(RETAIL_DIR "/services", R_OK))
+		return;
+	void* real = shim_enter((void*) &xpc_connection_create_mach_service, (void*) &shim_later_connection);
+	g_connection = real;
+	if (real)
+		g_session = shim_enter((void*) &xpc_session_create_mach_service, (void*) &shim_later_session);
+}
+#else
+DYLD_INTERPOSE(shim_later_connection, xpc_connection_create_mach_service)
 DYLD_INTERPOSE(shim_later_session, xpc_session_create_mach_service)
+#endif
 
 static kern_return_t shim_later_look_up(mach_port_t bp, const char* name, mach_port_t* port)
 {

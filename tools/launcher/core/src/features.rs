@@ -15,7 +15,7 @@ pub struct Feature {
     pub tech: String,
     #[serde(default)]
     pub default: bool,
-    /// the kinds of simulator (ios, ...) where, neither switched on nor off, it comes on when an app needs it
+    /// the kinds of device ([`kind`]) where, neither switched on nor off, it comes on when an app needs it
     #[serde(default)]
     pub auto: Vec<String>,
     #[serde(default)]
@@ -67,9 +67,13 @@ impl Feature {
 pub struct Defs {
     pub features: Vec<Feature>,
     pub presets: BTreeMap<String, BTreeMap<String, bool>>,
-    /// what a kind of simulator (ios, tvos, watchos, xros) never goes without, whatever is switched off: service -> why
+    /// what a kind of device ([`kind`]) never goes without, whatever is switched off: service -> why
     #[serde(default)]
     pub keep: BTreeMap<String, BTreeMap<String, String>>,
+    /// services every app on a kind of device talks to without needing them (usage and power logs): asking for one starts
+    /// no feature on auto
+    #[serde(default)]
+    pub unasked: BTreeMap<String, Vec<String>>,
 }
 
 impl Defs {
@@ -78,7 +82,7 @@ impl Defs {
         self.features.iter().filter(move |f| f.offered(retail))
     }
 
-    /// Whether that kind of simulator needs `service` with every feature off
+    /// Whether that kind of device needs `service` with every feature off
     pub fn keeps(&self, kind: &str, service: &str) -> bool {
         self.keep.get(kind).is_some_and(|k| k.contains_key(service))
     }
@@ -114,7 +118,19 @@ impl Profile {
 
     /// Neither switched on nor off, where that means "when an app needs it"
     pub fn auto(&self, f: &Feature, kind: &str) -> bool {
-        !self.retail && !self.features.contains_key(&f.id) && f.auto.iter().any(|k| k == kind)
+        !self.features.contains_key(&f.id) && f.auto.iter().any(|k| k == kind)
+    }
+}
+
+/// The kind of a device for `auto` and `keep`: a simulator's platform (ios, tvos, watchos, xros), a retail iPhone's or
+/// iPad's iphoneos; "" for the other retail devices, which have neither
+pub fn kind(device: &Path) -> &'static str {
+    if !crate::retail::is_retail(device) {
+        crate::devctl::platform(device)
+    } else if crate::retail::guest::phone(device) {
+        "iphoneos"
+    } else {
+        ""
     }
 }
 
@@ -186,7 +202,8 @@ pub fn apply_preset(device: &Path, name: &str) -> Result<Profile> {
     let Some(ps) = d.presets.get(name) else { bail!("unknown preset {name} (full, lean, minimal)") };
     let mut p = Profile { retail: load(device).retail, ..Default::default() };
     // (one that comes on by itself stays unset unless the set names it)
-    for f in d.of(p.retail).filter(|f| p.retail || f.auto.is_empty() || ps.contains_key(&f.id)) {
+    let kind = kind(device);
+    for f in d.of(p.retail).filter(|f| !f.auto.iter().any(|k| k == kind) || ps.contains_key(&f.id)) {
         p.features.insert(f.id.clone(), ps.get(&f.id).copied().unwrap_or(f.on_by_default(p.retail)));
     }
     save(device, &p)?;
@@ -241,13 +258,13 @@ pub struct FeatureState {
 
 pub fn list(device: &Path) -> Vec<FeatureState> {
     let p = load(device);
-    let (retail, kind) = (p.retail, crate::devctl::platform(device));
+    let (retail, kind) = (p.retail, kind(device));
     defs()
         .of(retail)
         .map(|f| FeatureState {
             enabled: p.enabled(&f.id),
             auto: p.auto(f, kind),
-            can_auto: !retail && f.auto.iter().any(|k| k == kind),
+            can_auto: f.auto.iter().any(|k| k == kind),
             id: f.id.clone(),
             title: f.title.clone(),
             desc: f.retail_desc.clone().filter(|_| retail).unwrap_or_else(|| f.desc.clone()),

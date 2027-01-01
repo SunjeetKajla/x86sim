@@ -372,13 +372,24 @@ process dirtied the inherited pages, memory reached 21 GB, and the host swapped.
 
 ## Switching parts of iOS off
 
-A new retail iPhone or iPad runs all of iOS, as a real one does. Its switches are the simulator's: the hub's Features
+A new retail iPhone or iPad has all of iOS, as a real one does, and starts parts of it when an app needs them. Its switches are the simulator's: the hub's Features
 fold, `x86sim features preset full|lean|minimal`, `features set ID on|off|auto`, MCP `features_*`, `pool up --preset`.
 They apply at the next start and can be switched back at any time; nothing in the device is deleted.
 
 - **What a switch does:** its services (`retail` in `cli/libexec/arm64/features-def.json`) go into launchd's own list of
   disabled services before launchd starts (core `retail/services.rs`). A service that two features need stays until
   both are off. It goes in after `fwprep job`, which puts services back on that iDroid's device runs. The boot notes what it added in `<device>/services-off.json` and takes back only that.
+- **Auto, the default for most of them** (an iPhone's and iPad's): Home, Wallet, iCloud, App Store and push, Messages and
+  FaceTime, AirDrop and nearby devices, Screen Time and Family, analytics and updates, app marketplaces and Safari
+  services start off too, until an app asks for one of their services. libsimshim in that app then has `host/later`
+  (`com.x86sim.later`, root, no process while nobody asks) enable and load the one job that has the service in the running
+  launchd before the app's request goes on; a service started so may ask for others in the same way (`host/simshim/compat/simshim_later.c`). A shipped device's libraries
+  call each other directly in the shared cache, so there libsimshim enters libxpc's two functions through a jump instead of
+  through dyld's interposing. Daemons, SpringBoard and the system's own extensions ask for these services as well, without
+  anybody using them: that does not count, nor does a usage or power log every app writes to (`unasked` in
+  `features-def.json`). `/private/var/x86sim/later/log` in the device says which process asked for what. Push registration
+  goes through a daemon, so `apsd` always stays (`keep`); a phone paired with a watch has AirDrop and nearby devices and
+  Messages from the boot. `features set ID on` has a feature from every boot.
 - **Off until asked for:** what x86Sim adds: camera, Bluetooth, motion, background tasks, haptics, NFC, ARKit and the slowed clock.
 - **Not a retail device's:** switches for what a real iOS doesn't do without or has in another form
   (location, keyboard, wallpaper).
@@ -497,6 +508,7 @@ work on it (core `retail/guest.rs`):
 |---|---|---|---|
 | openurl | `host/openurl` (own.m: no CoreSimulatorBridge) | `/usr/libexec/x86sim/openurl`, the launchd job `com.x86sim.openurl` (user mobile), HOME `/private/var/mobile` | launch, terminate, listapps, appinfo, get_app_container, openurl, spawn, ui, status_bar, pasteboard, keychain, locale, privacy, push, location, addmedia |
 | libsimshim | `host/simshim/compat/simshim_load.c`, `simshim_net.c` and `simshim_rwi.c`, the parts of libsimshim that load x86Sim's libraries, record an app's connections and give webinspectord a debugger socket | `/usr/lib/x86sim/libsimshim.dylib`, in every program | loads libsimax where UIKit is, libsimnet into a third-party app whose capture is on, as on a simulator; in webinspectord listens at `/private/var/x86sim/rwi.sock` |
+| later (an iPhone's and iPad's) | `host/later` | `/usr/libexec/x86sim/later`, the launchd job `com.x86sim.later` (root, started by each request) | loads the services on demand ([Switching parts of iOS off](#switching-parts-of-ios-off)) |
 | macax (a Mac's) | `host/macax` | `/usr/libexec/x86sim/macax` | libsimax's part on a Mac, for the whole screen |
 | libsimax | `host/simax` | `/usr/lib/x86sim/libsimax.dylib` | the accessibility reader: snapshot and every command that names an element; its sockets in `/private/var/x86sim/ax` |
 | libsimnet | `host/simnet` | `/usr/lib/x86sim/libsimnet.dylib` | network capture (`net`, MCP `net_*`): an app's URLSession requests and the mock rules, in `/private/var/mobile/x86sim-net` |
