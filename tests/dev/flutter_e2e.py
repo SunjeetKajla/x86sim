@@ -149,11 +149,12 @@ def app(w, pods):
         write(reg, re.sub(r"#if __has_include\(<hello_pod/.*?#endif\n\n|  \[HelloPodPlugin[^\n]*\n", "", open(reg).read(), flags=re.S))
     write(f"{a}/.flutter-plugins-dependencies", json.dumps({"plugins": {"ios": [{"name": n, "path": f"{w}/plugins/{n}/", "native_build": True, "dependencies": [], "dev_dependency": False}
                                                                              for n in sorted(names)]}}))
-    # app-ext: a WidgetKit extension (Swift, an asset catalog, a string catalog, a resource) and a target with no Swift
+    # app-ext: a WidgetKit extension (Swift with an App Intent, an asset catalog, a string catalog, a resource) and a target with no Swift
     e = f"{w}/app-ext"
     shutil.copytree(a, e, symlinks=True)
     wd = f"{e}/ios/Widget"
-    write(f"{wd}/Widget.swift", "import Foundation\n\n@objc(WidgetProvider) public class WidgetProvider: NSObject {}\n")
+    write(f"{wd}/Widget.swift", "import AppIntents\nimport Foundation\n\n@objc(WidgetProvider) public class WidgetProvider: NSObject {}\n\n"
+          "@available(iOS 16.0, *) struct Ping: AppIntent {\n  static var title: LocalizedStringResource = \"Ping\"\n  func perform() async throws -> some IntentResult { .result() }\n}\n")
     write(f"{wd}/Info.plist", plistlib.dumps({"NSExtension": {"NSExtensionPointIdentifier": "com.apple.widgetkit-extension", "NSExtensionPrincipalClass": "$(PRODUCT_MODULE_NAME).WidgetProvider"},
                                               "KeychainGroups": ["$(AppIdentifierPrefix)ly.example.stockApp"]}))
     write(f"{wd}/Localizable.xcstrings", json.dumps({"sourceLanguage": "en", "strings": {"Hello": {"localizations": {"de": {"stringUnit": {"state": "translated", "value": "Hallo"}}}}}, "version": "1.0"}))

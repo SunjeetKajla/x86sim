@@ -501,6 +501,12 @@ fn build_for(dir: &Path, defines: &[String], sim: bool, install: bool, kernel: O
             cp(&["-RL".as_ref(), b.as_os_str(), appex.as_os_str()])?;
         }
         std::fs::write(appex.join("PkgInfo"), "BNDL????")?;
+        // WidgetKit looks the intent of a Button(intent:) or Toggle(intent:) up here; without it the widget draws and
+        // its buttons do nothing. An extension that loads no AppIntents.framework has none
+        match crate::dev::ship::app_intents(&ext_pkg, conf_dir, std::slice::from_ref(&appex), &ios_sdk, &std::env::vars().collect()) {
+            Ok(lines) => lines.iter().for_each(|l| say(l)),
+            Err(err) => say(&format!("warning: {}.appex: no App Intents metadata, its intents will not run: {err:#}", x.name)),
+        }
     }
     std::fs::write(bundle.join("PkgInfo"), "APPL????")?;
     // STRIP_FRAMEWORKS: frameworks left out, as a Mac build strips the archive and exports it again
