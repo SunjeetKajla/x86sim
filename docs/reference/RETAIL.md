@@ -479,8 +479,18 @@ What each does:
   - Huge pages only where they are asked for (the image). A host that gives them always (Arch, CachyOS) backed a stack's few
     KB with 2 MB. Needs Linux 6.18.
 
+- **Page tables** (ikernel, 2027-01-01): an iPhone that had just started had 565 MB of them, kernel memory that counts for the
+  device and cannot be swapped. A process reads a little of everywhere in the 6 GB shared cache, and each 2 MB it touched costs
+  it 4 KB (iOS shares those tables between processes, Linux does not). After its first quiet tick a process now unmaps
+  what it only read of files: the shared cache, the translations' image, shared memory (`kernel/file_trim.h`). The pages stay in
+  the page cache. Linux 6.14 or newer frees the emptied tables.
+- **The idle helper reaches every process** (same change): a fork's child had its parent's last report and so started no helper
+  in its first minute, and a process that was idle by then never did. 94 of 115 processes never cleaned up.
+
 Not changed:
 
+- **gpu-host keeps its code and the GPU driver's in private memory** (72 MB on NVIDIA): reims-vgpu does so on purpose, as a
+  frame otherwise waits for the disk where another program keeps it busy (1.2 s against 25 ms, by its own measurements).
 - **gpu-host's glibc heap**: 58-70 MB at 10 min, 126-194 MB after use. It is Mesa's and the driver's, and gpu-host
   trims it only after a heavy pipeline compile (reims-vgpu `heap_trim.rs`). Trimming it when the GPU goes idle too
   would need a change to the GPU sources.
@@ -489,7 +499,7 @@ Switches, all for ikernel (the boot passes the environment on):
 
 - `IDROID_IDLE_DROP=0`: no drop. `IDROID_IDLE_TICK` (s, 20) and `IDROID_IDLE_DROP_TICKS` (6) set the idle time.
 - `IDROID_IDLE_TRIM=0`: drop, but no heap trim.
-- `IDROID_IDLE_NAP=0`: nothing after the first quiet tick. `IDROID_STACK_TRIM=0`: threads keep their stacks.
+- `IDROID_IDLE_NAP=0`: nothing after the first quiet tick. `IDROID_IDLE_FILES=0`: files stay mapped. `IDROID_STACK_TRIM=0`: threads keep their stacks.
   `IDROID_HEAP_SEAL=0`: the holes on launchd's heap stay. `IDROID_JIT_FD_ENTRIES`: the fast dispatch table's entries (a power
   of two, 16384).
 - `IDROID_WORKER_IDLE` (s, 5): when a workqueue thread without work ends. 0: never.
