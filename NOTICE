@@ -49,6 +49,10 @@ x86sim-dsc-builder   APSL-2.0 (Apple dyld, XNU, cctools);        https://github.
                      Apache-2.0 WITH LLVM-exception (LLVM);      (built by build/dsc-builder.sh;
                      Apache-2.0 (BlocksRuntime);                 licenses/dscbuilder-LICENSE)
                      BSD-3-Clause (RFC 6234 SHA / HMAC code)
+AppImage runtime     MIT; linked in: libfuse LGPL-2.1,         https://github.com/AppImage/type2-runtime (a pinned
+(in front of the     squashfuse BSD-2-Clause, zstd              commit with build/appimage-runtime.patch; built by
+AppImage)            BSD-3-Clause, zlib, mimalloc MIT, musl    build/appimage-runtime.sh; licenses/appimage-runtime-LICENSE)
+                     MIT
 RFC 6234 SHA and     BSD-3-Clause (IETF Trust)                 https://www.rfc-editor.org/rfc/rfc6234 (section 8;
 HMAC code                                                      linux/dsc-builder/third_party/rfc6234)
 Vulkan loader        Apache-2.0                                beside vrooom: Ubuntu 24.04's libvulkan1

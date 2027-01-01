@@ -7,7 +7,7 @@
 #   ZSTD_LEVEL squashfs zstd level (default 19, as releases; CI's non-release builds pack faster at a lower one)
 # Nothing from Apple goes in: the payload is `git ls-files` of our own dirs (the committed simulator-side binaries are
 # ours, built from host/ sources) plus build outputs; check_no_apple below refuses a tree with Apple runtime/SDK files.
-# Third-party tools are downloaded pinned (sha256 checked): appimagetool and the AppImage runtime, ipsw (MIT), 7-Zip's 7zz (LGPL-2.1 + unRAR),
+# Third-party tools are downloaded pinned (sha256 checked): appimagetool, ipsw (MIT), 7-Zip's 7zz (LGPL-2.1 + unRAR),
 # and WebKit's Web Inspector frontend (BSD-2 + MIT, from a pinned WebKitGTK package: build/webinspector.sh).
 set -e
 X=$(cd "$(dirname "$0")/../.." && pwd)
@@ -31,10 +31,6 @@ RCS_VER=0.29.0
 RCS_SHA=${RCS_SHA:-dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002}
 AIT_VER=1.9.1
 AIT_SHA=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
-# the program at the start of every AppImage; appimagetool fetches it unchecked when it is not given one. Its newest dated
-# release (20251108) lacks a fix (extraction directories with mode 0700), so this is "continuous" as built on 2026-10-19:
-# when that file is replaced the build stops here; look at what changed in AppImage/type2-runtime, then update the hash
-RT_SHA=617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46
 
 fetch() {  # <url> <file> <sha256>: cached in downloads/; one that does not match is removed and stops the build
 	if [ ! -s "$DL/$2" ]; then curl -fsSL --retry 3 --retry-all-errors -o "$DL/$2.part" "$1" && mv "$DL/$2.part" "$DL/$2"; fi
@@ -142,6 +138,7 @@ cp "$X/tools/dev/LICENSE" "$S/licenses/omarchy-apple-dev-LICENSE"
 cp "$S/webinspector/LICENSE" "$S/licenses/webinspector-LICENSE"
 cp "$P/linux/mtlvk/target/vrooom/LICENSE" "$S/licenses/vrooom-LICENSE"
 cp "$OUT/dscbuilder/LICENSE" "$S/licenses/dscbuilder-LICENSE"
+cp "$OUT/appimage-runtime/LICENSE" "$S/licenses/appimage-runtime-LICENSE"
 cp "$X/NOTICE" "$S/NOTICE"
 
 echo "== Apple content check"
@@ -168,11 +165,10 @@ ln -s x86sim.png "$A/.DirIcon"
 
 echo "== pack"
 fetch https://github.com/AppImage/appimagetool/releases/download/$AIT_VER/appimagetool-x86_64.AppImage "appimagetool-$AIT_VER.AppImage" "$AIT_SHA"
-fetch https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64 appimage-runtime "$RT_SHA"
 chmod +x "$DL/appimagetool-$AIT_VER.AppImage"
 NAME=x86sim-$VERSION-x86_64.AppImage
 rm -f "$OUT/$NAME" "$OUT/$NAME.zsync"
-set -- --runtime-file "$DL/appimage-runtime" --comp zstd --mksquashfs-opt -Xcompression-level --mksquashfs-opt "$ZSTD_LEVEL" --no-appstream
+set -- --runtime-file "$OUT/appimage-runtime/runtime" --comp zstd --mksquashfs-opt -Xcompression-level --mksquashfs-opt "$ZSTD_LEVEL" --no-appstream
 [ "$UPDATE_INFO" = none ] || set -- "$@" -u "$UPDATE_INFO"
 (cd "$OUT" && ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$DL/appimagetool-$AIT_VER.AppImage" "$@" "$A" "$OUT/$NAME") > "$OUT/appimagetool.log" 2>&1 \
 	|| { tail -30 "$OUT/appimagetool.log"; exit 1; }

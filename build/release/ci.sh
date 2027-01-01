@@ -6,7 +6,7 @@
 #                          packs them; a run that restores <comp> does not check those submodules out), to parts/<comp>
 #   ci.sh stage <comp>     after restoring parts/<comp>: put its outputs where build.sh puts them
 # Components: darling (Darling + arm64host, which links with Darling's build tree; its output is destdir itself),
-# arm64jit, mtlvk, launcher, retail, vrooom, dscbuilder. A key hashes HEAD's git objects for each input path (a tree, a blob or a submodule commit):
+# arm64jit, mtlvk, launcher, retail, vrooom, dscbuilder, appimage_runtime. A key hashes HEAD's git objects for each input path (a tree, a blob or a submodule commit):
 # it ignores uncommitted changes. When a component starts reading a file outside its inputs, add the path below;
 # bump KV to drop every cached component at once.
 #   OUT (default build/release/out), as build.sh
@@ -17,7 +17,7 @@ L=$OUT/destdir/opt/x86sim/darling/libexec/darling/usr/libexec/darling
 KV=1
 # collect / stage below decide what a cached component holds: this script is an input of every component
 SELF=build/release/ci.sh
-COMPONENTS="darling arm64jit mtlvk launcher retail vrooom dscbuilder"
+COMPONENTS="darling arm64jit mtlvk launcher retail vrooom dscbuilder appimage_runtime"
 
 inputs() { case $1 in
 	darling) echo $SELF external/darling host/arm64host tools/debug/set_macho_platform.py build/release/build.sh build/release/deps-ubuntu.sh build/darling-options.sh build/submodules.sh ;;
@@ -29,6 +29,7 @@ inputs() { case $1 in
 	retail) echo $SELF external/idroid external/dynarmic external/metal2vulkan build/retail.sh build/release/build.sh build/release/deps-ubuntu.sh ;;
 	vrooom) echo $SELF build/vrooom.sh build/release/build.sh ;;
 	dscbuilder) echo $SELF linux/dsc-builder build/dsc-builder.sh build/release/build.sh build/release/deps-ubuntu.sh ;;
+	appimage_runtime) echo $SELF build/appimage-runtime.sh build/appimage-runtime.patch build/release/build.sh ;;
 	*) echo "ci: unknown component $1" >&2; exit 1 ;;
 esac; }
 
@@ -70,6 +71,7 @@ collect)
 		cp "$X/external/dynarmic/LICENSE.txt" "$P/licenses/dynarmic-LICENSE" ;;
 	vrooom) cp -a "$OUT/vrooom" "$P/vrooom" ;;  # its LICENSE is inside
 	dscbuilder) cp -a "$OUT/dscbuilder" "$P/dscbuilder" ;;  # its LICENSE is inside
+	appimage_runtime) cp -a "$OUT/appimage-runtime" "$P/appimage-runtime" ;;  # its LICENSE is inside
 	esac
 	# mtlvk's, the launcher's and retail's debug info (appimage.sh strips it too): a smaller cache. Nothing in destdir:
 	# appimage.sh strips only some of it, and DARLING_ID hashes the rest as built
@@ -92,6 +94,7 @@ stage)
 		cp -a "$P/licenses/." "$OUT/retail/licenses/" ;;
 	vrooom) rm -rf "$OUT/vrooom" && cp -a "$P/vrooom" "$OUT/vrooom" ;;
 	dscbuilder) rm -rf "$OUT/dscbuilder" && cp -a "$P/dscbuilder" "$OUT/dscbuilder" ;;
+	appimage_runtime) rm -rf "$OUT/appimage-runtime" && cp -a "$P/appimage-runtime" "$OUT/appimage-runtime" ;;
 	esac
 	echo "ci: $2: staged from the cache"
 	;;
