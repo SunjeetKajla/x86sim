@@ -1,0 +1,125 @@
+{
+  "$defs": {
+    "Event": {
+      "properties": {
+        "app": {
+          "default": "",
+          "description": "bundle id",
+          "type": "string"
+        },
+        "buttons": {
+          "description": "an alert's buttons",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "class": {
+          "description": "a page's view controller",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "the app a banner is from",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gone": {
+          "description": "an alert or the keyboard went away",
+          "type": "boolean"
+        },
+        "kind": {
+          "default": "",
+          "description": "screen (a page of an app came up), alert, toast (a message that went again by itself), keyboard, banner (a\nnotification), launch, exit, request (apps whose network traffic is recorded: x86sim net capture)",
+          "type": "string"
+        },
+        "ms": {
+          "description": "how long a toast showed",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "pid": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sheet": {
+          "description": "a page shown over another one",
+          "type": "boolean"
+        },
+        "text": {
+          "description": "an alert's, a toast's or a banner's text, how an app ended, a request's line",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "a page's, an alert's or a banner's title",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ts": {
+          "default": 0.0,
+          "description": "Unix seconds",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "ts",
+        "kind",
+        "app",
+        "pid"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim events --json`, MCP events: what happened on a phone, oldest first",
+  "properties": {
+    "events": {
+      "items": {
+        "$ref": "#/$defs/Event"
+      },
+      "type": "array"
+    },
+    "left_out": {
+      "description": "older ones left out (the newest 200 are given)",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "next": {
+      "description": "give it as `since` the next time: only what came after these",
+      "type": "string"
+    },
+    "phone": {
+      "type": "string"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "phone",
+    "next",
+    "events",
+    "left_out"
+  ],
+  "title": "Events",
+  "type": "object"
+}

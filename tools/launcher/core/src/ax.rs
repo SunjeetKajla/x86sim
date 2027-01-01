@@ -499,11 +499,23 @@ pub(crate) struct Endpoint {
     pub fg: bool,
 }
 
-pub(crate) fn endpoints(inst: &Instance) -> Vec<Endpoint> {
+/// Where the readers of a phone's processes put their files, and how these begin
+fn socket_names(inst: &Instance) -> (PathBuf, String) {
     // a retail device's are in its root (crate::retail::guest), named without a SIMULATOR_UDID
     let retail = inst.retail.is_some().then(|| crate::retail::guest::at_root(&inst.dir, crate::retail::guest::AX));
     let dir = retail.clone().or_else(|| inst.ring.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("/tmp"));
     let pre = format!("x86sim-ax-{}-", if inst.udid.is_empty() || retail.is_some() { "phone" } else { &inst.udid });
+    (dir, pre)
+}
+
+/// A file simax keeps beside its sockets, one for the phone (simax_events.m)
+pub(crate) fn beside_sockets(inst: &Instance, name: &str) -> PathBuf {
+    let (dir, pre) = socket_names(inst);
+    dir.join(pre + name)
+}
+
+pub(crate) fn endpoints(inst: &Instance) -> Vec<Endpoint> {
+    let (dir, pre) = socket_names(inst);
     let mut v = Vec::new();
     for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
         let n = e.file_name().to_string_lossy().into_owned();

@@ -52,6 +52,14 @@ boot's files, and the host removes the files of a socket that refuses connection
 
 One listener thread serves one client at a time. Threads that exit (`pthread_exit`) are avoided on purpose.
 
+## Events
+
+`simax_events.m` appends a line of JSON to `<ring dir>/x86sim-ax-<SIMULATOR_UDID>-events.jsonl` (one file for all of a
+phone's processes, removed with the sockets; past 512 KB it becomes `.jsonl.1`) for what comes and goes on screen: `ts`
+(Unix seconds), `kind`, `app`, `pid` and by kind: `screen` `title`, `class`, `sheet`; `alert` `title`, `text`, `buttons`,
+or `gone`; `toast` `text`, `ms`; `keyboard`, or `gone`; `banner` (SpringBoard) `title`, `text`, `from`. The host's side is
+core `events.rs`.
+
 ## Requests
 
 The client sends one JSON object per line and gets one JSON line back for each. Requests run on the main queue. A

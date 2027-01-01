@@ -839,6 +839,39 @@ One request (URLSession) or connection (other stacks)
 | `schema` | 1 | always | the layout version of this JSON |
 <!-- /fields -->
 
+### events
+
+<!-- fields events -->
+`events`
+
+`x86sim events --json`, MCP events: what happened on a phone, oldest first
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `events` | [Event] | always |  |
+| `left_out` | integer | always | older ones left out (the newest 200 are given) |
+| `next` | string | always | give it as `since` the next time: only what came after these |
+| `phone` | string | always |  |
+| `schema` | 1 | always | the layout version of this JSON |
+
+`Event`
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `app` | string | always | bundle id |
+| `buttons` | [string] | optional | an alert's buttons |
+| `class` | string | optional | a page's view controller |
+| `from` | string | optional | the app a banner is from |
+| `gone` | boolean | optional | an alert or the keyboard went away |
+| `kind` | string | always | screen (a page of an app came up), alert, toast (a message that went again by itself), keyboard, banner (a notification), launch, exit, request (apps whose network traffic is recorded: x86sim net capture) |
+| `ms` | number | optional | how long a toast showed |
+| `pid` | integer | always |  |
+| `sheet` | boolean | optional | a page shown over another one |
+| `text` | string | optional | an alert's, a toast's or a banner's text, how an app ended, a request's line |
+| `title` | string | optional | a page's, an alert's or a banner's title |
+| `ts` | number | always | Unix seconds |
+<!-- /fields -->
+
 ### flow-run
 
 <!-- fields flow-run -->

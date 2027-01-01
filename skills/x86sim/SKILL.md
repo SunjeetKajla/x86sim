@@ -442,6 +442,8 @@ claude mcp add x86sim -- /path/to/x86sim-*.AppImage mcp       # AppImage
 claude mcp add x86sim -- /path/to/x86sim/tools/launcher/target/release/x86sim mcp   # checkout
 ```
 
+`events` (CLI `x86sim events`) says what came and went since the last look: a toast, an alert, a crash. Ask it when the screen is
+not what an action should have led to.
 `batch` runs a known flow in one call: `steps=[{"tool": "tap", "target": "Log In"}, {"tool": "fill", ...}, {"tool":
 "expect", "target": "Welcome", "timeout": 10}, {"tool": "screenshot"}]`: one line per step, the screen once at the
 end; it stops at the first failing step (an expect's FAIL too) unless `stop_on_error=false`.
