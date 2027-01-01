@@ -140,6 +140,16 @@ expect = { target = "About", timeout = 5 }
 When a long flow fails, `flow shrink` finds the shortest one that still does.
 [Everything a flow can do](reference/AGENT-TOOLS.md#flows)
 
+**Maestro tests** run as they are, one file or a whole folder:
+
+```sh
+x86sim --phone work flow run .maestro/login.yaml -e USERNAME=ann
+x86sim --phone work flow run .maestro --include-tags smoke --junit report.xml
+```
+
+Install your app first (`x86sim install work MyApp.app`). Maestro itself is not needed. Tests with JavaScript need Node.
+[What works and what differs](reference/TESTING.md#maestro-flows)
+
 **Look for crashes without writing anything.** `walk` taps through every screen of an app and fails when it crashes:
 
 ```sh

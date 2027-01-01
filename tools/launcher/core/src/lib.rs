@@ -102,6 +102,7 @@ pub mod hosttools;
 pub mod walk;
 /// Screen compare: a device's screen or a PNG against a baseline, with tolerance, threshold and masks
 pub mod compare;
+pub mod widgets;
 /// the configuration cli/lib/config.sh settles
 pub mod config;
 pub mod hot;
@@ -136,6 +137,7 @@ pub mod profile;
 pub mod record;
 pub mod macho;
 /// Screenshots that point at elements: marks (outlines with refs), one element cropped
+pub mod maestro;
 pub mod marks;
 /// MCP resources (x86sim://device/NAME/snapshot, ...) and built-in prompts
 pub mod mcpres;

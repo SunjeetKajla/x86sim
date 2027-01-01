@@ -912,7 +912,7 @@ A step's (or a setup step's) result
 | `n` | integer | always | the step's number in the flow file, from 1 (a shrink trial keeps the file's numbers); 0 for a setup step |
 | `output` | string | optional | the first line of its answer |
 | `screen` | string | optional | the screen as text when it failed |
-| `status` | string | always | passed, failed, or skipped (not run: an earlier step failed) |
+| `status` | string | always | passed, failed, or skipped (not run: an earlier step failed; a Maestro command whose condition was not met). Maestro flows also: warned (failed, but the command is optional or was tried again) |
 | `step` | string | always | the step in one line (`tap "General"`), or its `name` |
 <!-- /fields -->
 
@@ -949,6 +949,62 @@ Why a run failed: the step and the kind of failure ([`Failure::same`] tells a sh
 | `kind` | string | always | expect (a check that failed), timeout (waited for something that did not come), not-found (nothing matched a target), crash (the setup's app crashed: a new crash record), setup (the setup failed), invalid (a step the tools do not take; nothing ran), error (anything else) |
 | `step` | integer | always | the failing step's number in the flow file (0: the setup or the flow itself) |
 | `tool` | string | always |  |
+<!-- /fields -->
+
+### flow-suite
+
+<!-- fields flow-suite -->
+`flow-suite`
+
+`x86sim flow run FOLDER --json`, MCP flow_run with a folder: the reports of its flows
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `flows` | [Report] | always |  |
+| `ms` | integer | always |  |
+| `not_run` | [string] | optional | flows not run: one of the executionOrder failed and its continueOnFailure is false |
+| `ok` | boolean | always | every flow ran and passed |
+| `schema` | 1 | always | the layout version of this JSON |
+
+`Failure`
+
+Why a run failed: the step and the kind of failure ([`Failure::same`] tells a shrink trial's failure from another)
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `error` | string | always |  |
+| `kind` | string | always | expect (a check that failed), timeout (waited for something that did not come), not-found (nothing matched a target), crash (the setup's app crashed: a new crash record), setup (the setup failed), invalid (a step the tools do not take; nothing ran), error (anything else) |
+| `step` | integer | always | the failing step's number in the flow file (0: the setup or the flow itself) |
+| `tool` | string | always |  |
+
+`Report`
+
+`x86sim flow run --json`, MCP flow_run: how a flow ran, step by step
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `failure` | Failure | optional |  |
+| `flow` | string | always | the flow's name (its file's, without one) |
+| `ms` | integer | always |  |
+| `ok` | boolean | always | every step ran and passed |
+| `phone` | string | always |  |
+| `schema` | 1 | always | the layout version of this JSON |
+| `setup` | [StepResult] | always |  |
+| `steps` | [StepResult] | always | the steps run (a shrink trial: only its subset), then those skipped after a failure |
+
+`StepResult`
+
+A step's (or a setup step's) result
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `error` | string | optional |  |
+| `ms` | integer | always |  |
+| `n` | integer | always | the step's number in the flow file, from 1 (a shrink trial keeps the file's numbers); 0 for a setup step |
+| `output` | string | optional | the first line of its answer |
+| `screen` | string | optional | the screen as text when it failed |
+| `status` | string | always | passed, failed, or skipped (not run: an earlier step failed; a Maestro command whose condition was not met). Maestro flows also: warned (failed, but the command is optional or was tried again) |
+| `step` | string | always | the step in one line (`tap "General"`), or its `name` |
 <!-- /fields -->
 
 ### walk
@@ -2210,6 +2266,8 @@ An AOT build's progress (`x86sim aot update --json`: one a line; also <cache>/pr
 
 | field | type | present | meaning |
 |---|---|---|---|
+| `auto` | boolean | always | not switched: it comes on when an app needs it |
+| `can_auto` | boolean | always | it can be left to that (`features set ID auto`) |
 | `cost_mb` | integer | always |  |
 | `default` | boolean | always |  |
 | `desc` | string | always |  |

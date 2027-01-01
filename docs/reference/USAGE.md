@@ -514,7 +514,7 @@ does the same).
   | Feature | full | lean | minimal | Off means |
   |---|---|---|---|---|
   | Wallpaper (PosterBoard, MercuryPoster) | off | off | off | a still snapshot of the wallpaper |
-  | Widgets (chronod) | off | off | off | no widgets (home screen, Lock Screen, the gallery lists none of an app's) and no Live Activities (`Activity.request` succeeds, nothing draws it; AlarmKit's alerts still show); `x86sim install` says so for an app with a WidgetKit extension |
+  | Widgets (chronod) | auto | off | off | no widgets (home screen, Lock Screen, the gallery lists none of an app's) and no Live Activities (`Activity.request` succeeds, nothing draws it; AlarmKit's alerts still show); `x86sim install` says so for an app with a WidgetKit extension. Auto (simulator iPhones and iPads): they come with the first installed app that has some, without a restart, and stay while such an app is installed or a widget is on the Home Screen. `features set widgets on`: at every boot, with Apple's own widgets on a new Home Screen |
   | Search (the Spotlight UI; its index, searchd and corespotlightservice, stays while Files is on: off only in minimal) | on | off | off | search shows nothing |
   | Siri (Campo, Siri's daemons; not assistantd or generativeexperiencesd) | on | off | off | Siri doesn't open |
   | Home (homed, rapportd; rapportd stays while AirDrop and nearby devices is on) | on | off | off | HMHomeManager never reports its homes |
@@ -531,6 +531,10 @@ does the same).
   | Downloadable assets (mobileassetd, axassetsd; mobileassetd stays while Siri is on) | on | off | off | no speech voices: AVSpeechSynthesizer says nothing |
   | Maps, Photos, Files, Location | on | on | off | those apps and services fail |
   | Mail, Calendar and Contacts (contactsd, calaccessd, remindd) | on | on | off | CNContactStore and EventKit fail |
+
+  No set takes from a kind of device what it cannot do without (`keep` in `features-def.json`): a Vision Pro keeps
+  mobileassetd, as the room around you is a downloaded asset and its Home View hangs in black without it. A pool's phones with
+  a paired watch keep "AirDrop and nearby devices", which WatchConnectivity needs.
 
   A retail iPhone or iPad has the same sets over a real iOS's services, more of them, and with widgets on in full
   ([RETAIL.md](RETAIL.md#switching-parts-of-ios-off)).

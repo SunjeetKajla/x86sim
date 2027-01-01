@@ -17,18 +17,27 @@ pub fn run(dev: &Path, mut args: Vec<String>, json: bool) -> Result<()> {
             for f in features::list(dev) {
                 println!(
                     "  [{}] {:11} {} ({})  {}{}",
-                    if f.enabled { "x" } else { " " },
+                    if f.enabled { "x" } else if f.auto { "a" } else { " " },
                     f.id,
                     if f.cost_mb > 0 { format!("~{:4} MB", f.cost_mb) } else { " ".repeat(8) },
-                    if f.when == "boot" { "every boot" } else { "when used" },
+                    if f.auto { "when an app needs it" } else if f.when == "boot" { "every boot" } else { "when used" },
                     f.title,
                     if f.enabled != f.default { " (changed)" } else { "" }
                 );
             }
         }
-        "get" => println!("{}", if features::load(dev).enabled(args.first().context("features get ID")?) { "on" } else { "off" }),
+        "get" => {
+            let id = args.first().context("features get ID")?;
+            let auto = features::list(dev).iter().any(|f| f.id == *id && f.auto);
+            println!("{}", if auto { "auto" } else if features::load(dev).enabled(id) { "on" } else { "off" });
+        }
         "set" => {
-            let [id, on] = args.as_slice() else { bail!("features set ID on|off") };
+            let [id, on] = args.as_slice() else { bail!("features set ID on|off|auto") };
+            if on == "auto" {
+                features::unset(dev, id)?;
+                println!("{id} {} (restart the device to apply)", if features::list(dev).iter().any(|f| f.id == *id && f.auto) { "on when an app needs it" } else { "back to its default" });
+                return Ok(());
+            }
             let on = matches!(on.as_str(), "on" | "true" | "1" | "yes");
             features::set(dev, id, on)?;
             println!("{id} {} (restart the device to apply)", if on { "on" } else { "off" });
@@ -38,7 +47,7 @@ pub fn run(dev: &Path, mut args: Vec<String>, json: bool) -> Result<()> {
             features::apply_preset(dev, name)?;
             println!("preset {name} (restart the device to apply)");
         }
-        _ => bail!("features [list] | get ID | set ID on|off | preset full|lean|minimal"),
+        _ => bail!("features [list] | get ID | set ID on|off|auto | preset full|lean|minimal"),
     }
     Ok(())
 }

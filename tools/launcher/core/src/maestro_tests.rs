@@ -1,0 +1,232 @@
+use super::*;
+
+fn el(r: &str, role: &str, label: &str, id: &str, frame: [f64; 4]) -> El {
+    El { r: r.into(), role: role.into(), label: Some(label.into()).filter(|l: &String| !l.is_empty()), id: Some(id.into()).filter(|i: &String| !i.is_empty()), frame, enabled: true, layer: "app".into(), ..Default::default() }
+}
+
+/// A phone that shows one screen per tap made on it
+#[derive(Default)]
+struct Fake {
+    screens: Vec<Vec<El>>,
+    calls: Vec<String>,
+    cleared: usize,
+}
+
+impl flow::Phone for Fake {
+    fn name(&self) -> String {
+        "fake".into()
+    }
+    fn check(&self, _: &str, _: &Value) -> Result<()> {
+        Ok(())
+    }
+    fn call(&mut self, tool: &str, args: &Value) -> Result<String> {
+        self.calls.push(format!("{tool} {args}"));
+        if tool == "tap" && self.screens.len() > 1 {
+            self.screens.remove(0);
+        }
+        Ok(String::new())
+    }
+    fn screen(&mut self) -> String {
+        "the screen".into()
+    }
+    fn crash_mark(&mut self, _: &str) -> Option<String> {
+        None
+    }
+    fn restore(&mut self, _: &str) -> Result<String> {
+        bail!("no")
+    }
+    fn restart(&mut self) -> Result<String> {
+        bail!("no")
+    }
+    fn erase(&mut self) -> Result<String> {
+        bail!("no")
+    }
+}
+
+impl Phone for Fake {
+    fn snapshot(&mut self) -> Result<Snapshot> {
+        Ok(Snapshot { screen: (400.0, 800.0), elements: self.screens.first().cloned().unwrap_or_default(), ..Default::default() })
+    }
+    fn taps(&mut self, at: (f64, f64), n: u32, _: Duration) -> Result<()> {
+        self.calls.push(format!("taps {at:?} x{n}"));
+        Ok(())
+    }
+    fn clear_app(&mut self, _: &str) -> Result<()> {
+        self.cleared += 1;
+        Ok(())
+    }
+}
+
+fn flow_of(text: &str) -> Result<Flow> {
+    Flow::parse(text, Path::new("/nowhere/t.yaml"), &[])
+}
+
+fn play(text: &str, screens: Vec<Vec<El>>) -> (Report, Fake) {
+    let mut p = Fake { screens, ..Default::default() };
+    let env = BTreeMap::from([("WHO".to_string(), "Ann".to_string())]);
+    (run(&flow_of(text).unwrap(), &env, &mut p), p)
+}
+
+fn statuses(r: &Report) -> Vec<&str> {
+    r.steps.iter().map(|s| s.status.as_str()).collect()
+}
+
+#[test]
+fn scalars_stay_as_written() {
+    let d = documents("a: 0612\nb: 1.10\nc: true\nd: 'true'\ne:\nf: &x [1, 2]\ng: *x\n").unwrap();
+    assert_eq!(d, [json!({"a": "0612", "b": "1.10", "c": true, "d": "true", "e": null, "f": ["1", "2"], "g": ["1", "2"]})]);
+}
+
+#[test]
+fn what_is_no_maestro_flow_is_said() {
+    for (text, want) in [
+        ("appId: a\n---\n- tapOm: x\n", "no such Maestro command"),
+        ("appId: a\n---\n- tapOn:\n    txet: x\n", "no argument"),
+        ("appId: a\n---\n- repeat:\n    times: 2\n", "a file or commands"),
+        ("url: https://x\n---\n- back\n", "web flow"),
+        ("appId: a\n", "not a Maestro flow"),
+    ] {
+        let e = format!("{:#}", flow_of(text).unwrap_err());
+        assert!(e.contains(want), "{text}: {e}");
+    }
+    // what x86Sim cannot do fails before anything runs; not when it is for another platform
+    let ai = "- assertWithAI: looks fine\n";
+    let (r, p) = play(&format!("appId: a\n---\n- launchApp\n{ai}"), vec![]);
+    assert_eq!(r.failure.unwrap().kind, "invalid");
+    assert!(p.calls.is_empty());
+    assert!(play(&format!("appId: a\n---\n- runFlow:\n    when:\n      platform: Android\n    commands:\n    {ai}"), vec![]).0.ok);
+}
+
+#[test]
+fn selectors_match_as_maestros() {
+    let els = [
+        el("e1", "cell", "Item 1, new", "row.1", [0.0, 100.0, 400.0, 50.0]),
+        el("e2", "text", "Item 1", "", [10.0, 110.0, 100.0, 20.0]),
+        el("e3", "button", "Delete", "del", [300.0, 110.0, 80.0, 30.0]),
+        el("e4", "cell", "Item 2", "row.2", [0.0, 150.0, 400.0, 50.0]),
+        el("e5", "button", "Delete", "del", [300.0, 160.0, 80.0, 30.0]),
+        el("e6", "button", "Don\u{2019}t Allow", "com.x:id/no", [0.0, 300.0, 400.0, 400.0]),
+    ];
+    let all: Vec<&El> = els.iter().collect();
+    let hits = |sel: Value| select(&sel, &all).unwrap().iter().map(|e| e.r.clone()).collect::<Vec<_>>();
+    // the whole text, any case; a part needs .*
+    assert_eq!(hits(json!("item 1")), ["e2"]);
+    assert!(hits(json!("Item")).is_empty());
+    // a row's texts read as one: each by itself, when no element is that text
+    assert_eq!(hits(json!("new")), ["e1"]);
+    // a row and the text in it: the innermost
+    assert_eq!(hits(json!("Item.*")), ["e2", "e4"]);
+    assert_eq!(hits(json!("Don't Allow")), ["e6"]);
+    assert_eq!(hits(json!({"id": "no"})), ["e6"]);
+    assert_eq!(hits(json!({"id": "row\\.\\d"})), ["e1", "e4"]);
+    assert_eq!(hits(json!({"text": "Delete", "index": "1"})), ["e5"]);
+    assert_eq!(hits(json!({"text": "Delete", "index": "-1"})), ["e5"]);
+    assert_eq!(hits(json!({"text": "Delete", "below": "Item 2"})), ["e5"]);
+    assert_eq!(hits(json!({"text": "Delete", "childOf": {"id": "row.1"}})), ["e3"]);
+    assert_eq!(hits(json!({"id": "row.*", "containsChild": {"text": "Item 1"}})), ["e1"]);
+    assert_eq!(hits(json!({"traits": "square"})), ["e6"]);
+    assert_eq!(hits(json!({"width": "81", "height": "30", "tolerance": "1"})), ["e3", "e5"]);
+    assert!(select(&json!("(?!x)y"), &all).is_err());
+    // no regular expression: the text itself
+    assert!(Pattern::of("Total (").unwrap().is("total ("));
+}
+
+#[test]
+fn scripts_in_text() {
+    assert_eq!(pieces("a ${B} \\${c} ${ {x: '}'}.x }!"), [Ok("a ".into()), Err("B".into()), Ok(" ${c} ".into()), Err("{x: '}'}.x".into()), Ok("!".into())]);
+    let mut js = Js { env: BTreeMap::from([("A".to_string(), "1".to_string())]), ..Default::default() };
+    assert_eq!(js.fill("${A}/${NOT_SET}").unwrap(), "1/undefined");
+    assert!(js.node.is_none(), "a name needs no Node");
+}
+
+/// The engine as Maestro's: output lives on, a script's own variables do not, an undeclared name is undefined
+#[test]
+fn javascript() {
+    if crate::dev::which("node").is_none() {
+        return;
+    }
+    let mut js = Js { env: BTreeMap::from([("N".to_string(), "4".to_string())]), copied: Some("seen".into()), ..Default::default() };
+    for (script, want) in [
+        ("output.n = parseInt(N) + 1", "5"),
+        ("var x = 2; function f() { return x * output.n } f()", "10"),
+        ("x", "undefined"),
+        ("MISSING || 'guest'", "guest"),
+        ("maestro.copiedText + ' ' + maestro.platform", "seen ios"),
+        ("json('{\"a\": [7]}').a[0]", "7"),
+        ("typeof process + typeof require", "undefinedundefined"),
+    ] {
+        assert_eq!(js.eval(script, None).unwrap().0, want, "{script}");
+    }
+    assert_eq!(js.eval("console.log('hi', {a: 1}); 1", None).unwrap().1, "hi {\"a\":1}");
+    assert!(format!("{:#}", js.eval("nope.x", None).unwrap_err()).contains("TypeError"));
+    assert_eq!(js.eval("output.n", None).unwrap().0, "5", "an error does not end the engine");
+}
+
+#[test]
+fn a_flow_runs() {
+    let first = vec![el("e1", "button", "Log in", "", [0.0, 0.0, 100.0, 40.0]), el("e2", "text", "Hi Ann", "", [0.0, 50.0, 100.0, 40.0])];
+    let second = vec![el("e3", "text", "Welcome", "", [0.0, 0.0, 100.0, 40.0])];
+    let (r, p) = play(
+        "appId: com.x\nenv:\n  HELLO: Hi ${WHO}\n---\n- launchApp:\n    clearState: true\n    arguments:\n      debug: true\n- assertVisible: ${HELLO}\n- runFlow:\n    when:\n      visible: Log in\n    commands:\n      - tapOn: Log in\n- assertVisible: Wel.*\n- runFlow:\n    when:\n      platform: android\n    commands:\n      - back\n- repeat:\n    times: 2\n    commands:\n      - scroll\n",
+        vec![first, second],
+    );
+    assert!(r.ok, "{}", r.text());
+    assert_eq!(statuses(&r), ["passed", "passed", "passed", "passed", "passed", "skipped", "passed", "passed", "passed"]);
+    assert_eq!(p.cleared, 1);
+    let tools: Vec<&str> = p.calls.iter().map(|c| c.split(' ').next().unwrap()).collect();
+    assert_eq!(tools, ["sim_privacy", "app_terminate", "app_launch", "tap", "swipe", "swipe"]);
+    assert_eq!(p.calls[2], r#"app_launch {"args":["-debug","true"],"bundle_id":"com.x"}"#);
+    assert_eq!(p.calls[3], r#"tap {"target":"@e1"}"#);
+    assert!(r.junit().contains("<skipped message=\"the platform is iOS, not android\" />"), "{}", r.junit());
+}
+
+#[test]
+fn failures_optional_ones_and_hooks() {
+    let screen = || vec![vec![el("e1", "text", "Home", "", [0.0, 0.0, 100.0, 40.0])]];
+    let gone = |extra: &str| format!("- extendedWaitUntil:\n    visible: Nope\n    timeout: 1\n{extra}");
+    // optional: a warning, and on it goes
+    let (r, _) = play(&format!("appId: a\n---\n{}- assertVisible: Home\n", gone("    optional: true\n")), screen());
+    assert!(r.ok);
+    assert_eq!(statuses(&r), ["warned", "passed"]);
+    // a failure ends the flow; onFlowComplete still runs; the report has the innermost step and its screen
+    let (r, p) = play(&format!("appId: a\nonFlowComplete:\n  - pressKey: Home\n---\n- runFlow:\n    commands:\n      {}- back\n", gone("").replace('\n', "\n      ").trim_end_matches(' ')), screen());
+    assert_eq!(statuses(&r), ["failed", "failed", "skipped", "passed"]);
+    let f = r.failure.clone().unwrap();
+    assert_eq!((f.step, f.tool.as_str(), f.kind.as_str()), (2, "extendedWaitUntil", "expect"));
+    assert_eq!((r.steps[0].screen.as_deref(), r.steps[1].screen.as_deref()), (None, Some("the screen")));
+    assert_eq!(p.calls, [r#"press {"button":"home"}"#]);
+    // retry: what failed on the way is a warning
+    let (r, _) = play(&format!("appId: a\n---\n- retry:\n    maxRetries: 1\n    commands:\n      {}", gone("").replace('\n', "\n      ").trim_end_matches(' ')), screen());
+    assert_eq!(statuses(&r), ["failed", "warned", "failed"]);
+}
+
+#[test]
+fn the_notification_question_is_answered() {
+    let mut ask = vec![el("e1", "text", "\u{201c}X\u{201d} Would Like to Send You Notifications", "", [0.0, 0.0, 300.0, 40.0]), el("e2", "button", "Don\u{2019}t Allow", "", [0.0, 50.0, 100.0, 40.0])];
+    ask.iter_mut().for_each(|e| e.layer = "system".into());
+    let home = vec![el("e3", "text", "Home", "", [0.0, 0.0, 100.0, 40.0])];
+    let (r, p) = play("appId: a\n---\n- launchApp:\n    permissions:\n      notifications: deny\n- assertVisible: Home\n", vec![ask, home]);
+    assert!(r.ok, "{}", r.text());
+    assert_eq!(p.calls.last().unwrap(), r#"tap {"target":"@e2"}"#);
+}
+
+#[test]
+fn a_folder_by_its_config() {
+    let d = crate::dev::tempdir(&std::env::temp_dir(), "maestro-plan").unwrap();
+    let write = |f: &str, t: &str| {
+        let p = d.0.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, t).unwrap();
+    };
+    let names = |inc: &[&str]| plan(&d.0, &inc.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &[]).map(|(f, n)| (f.iter().map(|f| f.name.clone()).collect::<Vec<_>>(), n));
+    write("b.yaml", "appId: a\ntags: [smoke]\n---\n- back\n");
+    write("a.yaml", "appId: a\nname: First\n---\n- runFlow: sub/login.yaml\n");
+    write("sub/login.yaml", "appId: a\ntags: [util]\n---\n- back\n");
+    // without a config: the folder's own files
+    assert_eq!(names(&[]).unwrap(), (vec!["First".to_string(), "b".into()], 0));
+    assert_eq!(names(&["smoke"]).unwrap().0, ["b"]);
+    write("config.yaml", "flows: ['**']\nexcludeTags: [util]\nexecutionOrder:\n  continueOnFailure: false\n  flowsOrder: [b]\n");
+    assert_eq!(names(&[]).unwrap(), (vec!["b".to_string(), "First".into()], 1));
+    write("sub/login.yaml", "appId: a\n---\n- runFlow: ../a.yaml\n");
+    assert!(format!("{:#}", names(&[]).unwrap_err()).contains("runs itself"));
+}

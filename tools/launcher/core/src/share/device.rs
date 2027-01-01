@@ -160,13 +160,13 @@ impl Devices {
         let st = self.status(&inst.id);
         Ok(json!({
             "preset": features::preset_of(&prof),
-            "features": features::list(&inst.dir).into_iter().map(|f| json!({"id": f.id, "title": f.title, "desc": f.desc, "tech": f.tech, "enabled": f.enabled, "default": f.default, "cost_mb": f.cost_mb})).collect::<Vec<_>>(),
+            "features": features::list(&inst.dir).into_iter().map(|f| json!({"id": f.id, "title": f.title, "desc": f.desc, "tech": f.tech, "enabled": f.enabled, "auto": f.auto, "can_auto": f.can_auto, "default": f.default, "cost_mb": f.cost_mb})).collect::<Vec<_>>(),
             "running": st.as_ref().is_some_and(|s| s.phase != Phase::Off),
             "needs_restart": instance::needs_restart(inst, st.as_ref()),
         }))
     }
 
-    /// `{"preset": "full" | "lean" | "minimal"}` or `{"id": …, "on": bool}`
+    /// `{"preset": "full" | "lean" | "minimal"}`, `{"id": …, "on": bool}` or `{"id": …, "auto": true}`
     pub fn set_feature(&self, inst: &Instance, b: &Value) -> Answer {
         if inst.platform != "ios" {
             return Err(bad(400, "features are for iPhone and iPad"));
@@ -175,13 +175,17 @@ impl Devices {
             if !["full", "lean", "minimal"].contains(&p) {
                 return Err(bad(400, "preset: full, lean or minimal"));
             }
-            features::apply_preset(&inst.dir, p)
+            features::apply_preset(&inst.dir, p).map(drop)
         } else {
             let id = b["id"].as_str().ok_or_else(|| bad(400, "id: a feature"))?;
             if !features::list(&inst.dir).iter().any(|f| f.id == id) {
                 return Err(bad(404, "no such feature"));
             }
-            features::set(&inst.dir, id, b["on"].as_bool().unwrap_or(true))
+            if b["auto"] == true {
+                features::unset(&inst.dir, id)
+            } else {
+                features::set(&inst.dir, id, b["on"].as_bool().unwrap_or(true)).map(drop)
+            }
         };
         r.map_err(|e| bad(500, format!("{e:#}")))?;
         self.features(inst)
