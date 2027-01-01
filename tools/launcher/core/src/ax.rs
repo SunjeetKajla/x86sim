@@ -2418,9 +2418,16 @@ fn xr_activate(inst: &Instance, target: &str, hold_ms: u64, after: After) -> Res
     Ok(outcome(inst, did, before, after))
 }
 
-/// visionOS, a retail Mac: scroll the front app's main scroll view (`scrollby`), or the one at a point (a Mac's)
+/// visionOS, a retail Mac: scroll the front app's main scroll view, or the one at a point (a Mac's)
 fn scroll_view(inst: &Instance, direction: &str, amount: f64, at: Option<(f64, f64)>, after: After) -> Result<Outcome> {
     let before = last(inst);
+    let (view, moved) = scroll_inside(inst, direction, amount, at)?;
+    Ok(outcome(inst, format!("scrolled {view} {direction}{}", if moved { "" } else { " (already at the end)" }), before, after))
+}
+
+/// Scrolls that view from within its app (simax `scrollby`), without a finger or momentum: its name, and whether it
+/// moved (no: it is at its end)
+fn scroll_inside(inst: &Instance, direction: &str, amount: f64, at: Option<(f64, f64)>) -> Result<(String, bool)> {
     let snap = snapshot(inst, SnapOpts::default())?;
     let front = snap.front.first().cloned().unwrap_or_default();
     let pid = snap.elements.iter().find(|e| e.app == front).map(|e| e.pid).ok_or_else(|| anyhow!("no app in front to scroll"))?;
@@ -2429,8 +2436,18 @@ fn scroll_view(inst: &Instance, direction: &str, amount: f64, at: Option<(f64, f
     if let Some(err) = r["error"].as_str() {
         bail!("cannot scroll {direction}: {err}");
     }
-    let moved = r["moved"].as_bool().unwrap_or(false);
-    Ok(outcome(inst, format!("scrolled {front}'s {} {direction}{}", r["view"].as_str().unwrap_or("scroll view"), if moved { "" } else { " (already at the end)" }), before, after))
+    Ok((format!("{front}'s {}", r["view"].as_str().unwrap_or("scroll view")), r["moved"].as_bool().unwrap_or(false)))
+}
+
+/// Most of a screen further in the front app's main scroll view, for who reads a page and has no time for a finger: the
+/// screen as soon as it stands still; None: nothing scrolls, or it is at its end
+pub fn read_on(inst: &Instance, direction: &str) -> Result<Option<Snapshot>> {
+    let seq = Ring::new(&screen_ring(inst)).seq();
+    if !scroll_inside(inst, direction, 0.8, None).is_ok_and(|r| r.1) {
+        return Ok(None);
+    }
+    settle_since(inst, seq, Duration::from_millis(400), Duration::from_millis(150), Duration::from_secs(2));
+    snapshot(inst, SnapOpts::default()).map(Some)
 }
 
 /// Waits (on new frames) until a snapshot meets `done`; false when none did in time

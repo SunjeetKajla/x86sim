@@ -152,8 +152,8 @@ pub trait App: Eyes {
     fn call(&mut self, tool: &str, args: &Value) -> Result<String>;
     /// Types into the fields (target, text) that don't hold it yet
     fn fill(&mut self, fields: &[(String, String)]) -> Result<()>;
-    /// The screen scrolled down by most of a screen
-    fn scroll(&mut self) -> Result<Snapshot>;
+    /// The screen scrolled down by most of a screen; None: it was at its end
+    fn scroll(&mut self) -> Result<Option<Snapshot>>;
     /// The way out of a page or sheet that no button shows: the `n`th gesture to try, its name and the screen after it
     fn leave(&mut self, n: usize) -> Option<(&'static str, Snapshot)>;
     /// The app's newest crash record
@@ -189,6 +189,15 @@ impl App for Device<'_> {
         // exactly this one, by its ref: a target's looser match ("Close" is "Close All") could be a denied control
         let find = |s: &Snapshot| s.elements.iter().find(|e| !e.offscreen && !e.covered && target(e).as_ref() == Some(&c.target)).map(|e| format!("@{}", e.r));
         let mut s = self.mine(ax::snapshot(self.0, ax::SnapOpts::default())?);
+        for dir in if c.below { ["down", "up"] } else { ["up", "down"] } {
+            for _ in 0..3 * SCROLLS {
+                if find(&s).is_some() {
+                    break;
+                }
+                let Some(next) = ax::read_on(self.0, dir)? else { break };
+                s = self.mine(next);
+            }
+        }
         if find(&s).is_none() {
             let to = |dir| ax::scroll_to(self.0, &c.target, dir, 3 * SCROLLS as u32, After::Full);
             s = self.mine(to("down").or_else(|_| to("up"))?.screen.context("no screen after scrolling")?);
@@ -221,10 +230,23 @@ impl App for Device<'_> {
         Ok(())
     }
 
-    fn scroll(&mut self) -> Result<Snapshot> {
-        // an error: nothing here scrolls
+    fn scroll(&mut self) -> Result<Option<Snapshot>> {
+        let before = keys(&ax::snapshot(self.0, ax::SnapOpts::default())?);
+        let s = match ax::read_on(self.0, "down")? {
+            Some(s) => s,
+            // a page may still be loading what makes it long
+            None => {
+                std::thread::sleep(Duration::from_millis(400));
+                let Some(s) = ax::read_on(self.0, "down")? else { return Ok(None) };
+                s
+            }
+        };
+        if keys(&s) != before {
+            return Ok(Some(self.mine(s)));
+        }
+        // what moved is not in sight (the list under a sheet): with a finger then
         let s = ax::scroll(self.0, "down", 1.1, None, After::Full).ok().and_then(|r| r.screen);
-        Ok(self.mine(s.map_or_else(|| ax::snapshot(self.0, ax::SnapOpts::default()), Ok)?))
+        Ok(s.filter(|s| keys(s) != before).map(|s| self.mine(s)))
     }
 
     fn leave(&mut self, n: usize) -> Option<(&'static str, Snapshot)> {
@@ -766,13 +788,9 @@ impl Walk<'_> {
         self.controls(&mut new, &s, false);
         // (an alert is all there; so is what doesn't move)
         for _ in 0..if s.overlay { 0 } else { SCROLLS } {
-            let more = self.app.scroll()?;
-            let k = keys(&more);
-            if !more.front.contains(&self.map.app) || k.is_subset(&new.keys) {
-                break;
-            }
+            let Some(more) = self.app.scroll()?.filter(|s| s.front.contains(&self.map.app)) else { break };
             self.controls(&mut new, &more, true);
-            new.keys.extend(k);
+            new.keys.extend(keys(&more));
         }
         self.map.screens.push(new);
         let s = self.map.screens.len() - 1;
@@ -1061,8 +1079,8 @@ mod tests {
             self.taps.extend(fields.iter().map(|(f, t)| format!("{f}={t}")));
             Ok(())
         }
-        fn scroll(&mut self) -> Result<Snapshot> {
-            Ok(self.screen())
+        fn scroll(&mut self) -> Result<Option<Snapshot>> {
+            Ok(None)
         }
         /// Only the page "Sheet" can be pulled down
         fn leave(&mut self, n: usize) -> Option<(&'static str, Snapshot)> {
