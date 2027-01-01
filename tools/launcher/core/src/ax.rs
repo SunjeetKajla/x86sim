@@ -1859,22 +1859,54 @@ fn still(inst: &Instance, drew: bool, idle: Duration, first: Duration, quiet: Du
     }
 }
 
+/// Waits until an app has the finger just put down (simax `info` `touches`). On a busy machine the phone can lag so far
+/// behind that it gets a tap's down and up at once, and a switch takes no touch shorter than a frame. Where every app
+/// answers and none has it (a page of a process without simax) 0.25 s is enough: with a tap's hold still a tap.
+fn felt(inst: &Instance) {
+    let (t0, stuck) = (Instant::now(), load_refs(inst).stuck);
+    let mut lags = false;
+    while t0.elapsed() < Duration::from_millis(if lags { 2000 } else { 250 }) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        for e in endpoints(inst).into_iter().filter(|e| e.fg && !stuck.contains(&pid_of_sock(&e.sock))) {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let r = ask(&e.sock, &json!({"op": "info"}), Duration::from_millis(150));
+                let _ = tx.send(r.ok().flatten().filter(|v| !v["error"].is_string()).map(|v| v["touches"].as_u64()));
+            });
+        }
+        drop(tx);
+        let (mut told, mut late) = (false, false);
+        for r in rx {
+            match r {
+                Some(Some(n)) if n > 0 => return,
+                Some(n) => told |= n.is_some(),
+                None => late = true,
+            }
+        }
+        if !told && !late {
+            return;
+        }
+        lags = late;
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A touch at a point (screen points of `sp`), held `hold_ms` (80: a tap; 600+: a long press)
 pub fn touch_at(inst: &Instance, sp: Space, x: f64, y: f64, hold_ms: u64) {
     let (nx, ny) = sp.norm(x, y);
     let mut h = hid_for(inst, sp);
     crate::acts::touch(inst, sp.rot, &[((nx, ny), (nx, ny))], hold_ms);
     h.touch("down", nx, ny, None);
-    if hold_ms > 200 {
+    let (t0, hold) = (Instant::now(), h.time(Duration::from_millis(hold_ms)));
+    felt(inst);
+    // the app sees two frames of it at least
+    let end = (t0 + hold).max(Instant::now() + hold.min(Duration::from_millis(40)));
+    while hold_ms > 200 && Instant::now() < end {
         // a still finger keeps reporting (a digitizer does at its scan rate)
-        let end = Instant::now() + h.time(Duration::from_millis(hold_ms));
-        while Instant::now() < end {
-            h.rest(Duration::from_millis(50));
-            h.touch("move", nx, ny, None);
-        }
-    } else {
-        h.rest(Duration::from_millis(hold_ms));
+        h.rest(Duration::from_millis(50));
+        h.touch("move", nx, ny, None);
     }
+    std::thread::sleep(end.saturating_duration_since(Instant::now()));
     h.touch("up", nx, ny, None);
 }
 

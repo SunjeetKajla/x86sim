@@ -134,17 +134,33 @@ static BOOL active(void) { return UIApplication.sharedApplication.applicationSta
 @property(weak, nonatomic) UIView *v, *to;
 @property(strong, nonatomic) NSString* text;
 @property(nonatomic) double since;
+@property(nonatomic) BOOL sure;
 @end
 @implementation SimaxOver
 @end
 
 static NSMutableArray<SimaxOver*>* g_over;
 
+// Fading or sliding in or out, itself or the one view in it
+static BOOL moving(UIView* v) {
+	for (int i = 0; v && i < 4; i++, v = v.subviews.count == 1 ? v.subviews[0] : nil)
+		if (v.alpha < 0.99 || !CGAffineTransformIsIdentity(v.transform)) return YES;
+	return NO;
+}
+
+// React Native's pages are views in views, no page controller's own: a toast there is the top one in a view as large as
+// the page. Lines that come and go with the page's state ("Loading") are made the same way, but do not fade or slide.
+static BOOL react_page(UIView* to, UIView* v) {
+	CGSize s = to.bounds.size, all = to.window.bounds.size;
+	return [NSStringFromClass([to class]) hasPrefix:@"RCT"] && to.subviews.lastObject == v && s.width >= all.width * 0.9 && s.height >= all.height * 0.7 && s.height <= all.height;
+}
+
 static void look(void) {
 	double now = CACurrentMediaTime();
 	BOOL front = active();
 	for (SimaxOver* o in [g_over copy]) {
 		UIView *v = o.v, *to = o.to;
+		if (v && !o.sure) o.sure = moving(v);
 		BOOL stays = front && now - o.since < 15 && to && shows(to);
 		if (stays && v && shows(v)) {
 			if (o.text) continue;
@@ -154,14 +170,16 @@ static void look(void) {
 			if (a.count) o.text = [a componentsJoinedByString:@" "];
 			continue;
 		}
-		if (stays && o.text) note(@"toast", @{ @"text": o.text, @"ms": @(round((now - o.since) * 1000)) });
+		if (stays && o.text && o.sure) note(@"toast", @{ @"text": o.text, @"ms": @(round((now - o.since) * 1000)) });
 		[g_over removeObject:o];
 	}
 	if (g_over.count) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ look(); });
 }
 
 static void added(UIView* to, UIView* v) {
-	if (!to.window || !(isa_(to, @"UIWindow") || [to.nextResponder isKindOfClass:[UIViewController class]])) return;
+	if (!to.window) return;
+	BOOL page = isa_(to, @"UIWindow") || [to.nextResponder isKindOfClass:[UIViewController class]];
+	if (!page && !react_page(to, v)) return;
 	CGSize s = v.bounds.size, all = to.window.bounds.size;
 	// laid out later: looked at anyway; a whole page put in is no toast. UIKit's own (transitions, bars) neither
 	if (s.width * s.height > all.width * all.height / 2 || [NSStringFromClass([v class]) hasPrefix:@"_UI"] || [NSStringFromClass([v class]) hasPrefix:@"UI"]) {
@@ -173,6 +191,7 @@ static void added(UIView* to, UIView* v) {
 	o.v = v;
 	o.to = to;
 	o.since = CACurrentMediaTime();
+	o.sure = page || moving(v);
 	if (!g_over) g_over = [NSMutableArray array];
 	[g_over addObject:o];
 	if (g_over.count == 1) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ look(); });
