@@ -189,6 +189,7 @@ impl App for Device<'_> {
         // exactly this one, by its ref: a target's looser match ("Close" is "Close All") could be a denied control
         let find = |s: &Snapshot| s.elements.iter().find(|e| !e.offscreen && !e.covered && target(e).as_ref() == Some(&c.target)).map(|e| format!("@{}", e.r));
         let mut s = self.mine(ax::snapshot(self.0, ax::SnapOpts::default())?);
+        let mut moved = false;
         for dir in if c.below { ["down", "up"] } else { ["up", "down"] } {
             for _ in 0..3 * SCROLLS {
                 if find(&s).is_some() {
@@ -196,10 +197,12 @@ impl App for Device<'_> {
                 }
                 let Some(next) = ax::read_on(self.0, dir)? else { break };
                 s = self.mine(next);
+                moved = true;
             }
         }
-        if find(&s).is_none() {
-            let to = |dir| ax::scroll_to(self.0, &c.target, dir, 3 * SCROLLS as u32, After::Full);
+        // (a page read from end to end does not have it; one that did not move may be another app's view, for a finger)
+        if find(&s).is_none() && !moved {
+            let to = |dir| ax::scroll_to(self.0, &c.target, dir, 2, After::Full);
             s = self.mine(to("down").or_else(|_| to("up"))?.screen.context("no screen after scrolling")?);
         }
         let says = |s: &Snapshot| s.elements.iter().filter(|e| e.layer != "status").map(|e| (e.role.clone(), e.label.clone(), e.value.clone(), e.selected)).collect::<BTreeSet<_>>();
@@ -266,9 +269,9 @@ impl App for Device<'_> {
     }
 }
 
-/// The elements of the app in front, and an alert over it; not what another process shows in it, not the keyboard's keys
+/// The elements of the app in front, and an alert over it; not what another process shows in it, not the keyboard
 fn parts(s: &Snapshot) -> impl Iterator<Item = &El> {
-    s.elements.iter().filter(|e| (e.layer == "system" || (e.layer == "app" && s.front.first() == Some(&e.app))) && !e.ocr && e.role != "key")
+    s.elements.iter().filter(|e| (e.layer == "system" || (e.layer == "app" && s.front.first() == Some(&e.app))) && !e.ocr && !e.of_keyboard())
 }
 
 fn label(e: &El) -> &str {
@@ -318,6 +321,11 @@ fn keys(s: &Snapshot) -> BTreeSet<String> {
         (!name.is_empty()).then(|| format!("{}{} {name}", e.role, if e.selected { "*" } else { "" }))
     };
     parts(s).filter_map(of).collect()
+}
+
+/// Left alone only because it could not be tapped then
+fn is_off(c: &Control) -> bool {
+    matches!(&c.result, Outcome::Skipped(w) if w == "disabled")
 }
 
 /// Why a control is not tapped, if it is not
@@ -690,15 +698,22 @@ impl Walk<'_> {
 
     /// A tap on a control of screen `on`
     fn tap(&mut self, on: usize, c: &Control) -> Result<Snapshot> {
-        let back = self.map.screens[on].back.as_ref().is_some_and(|b| b.target == c.target);
-        let fields = self.map.screens[on].controls.iter().filter(|f| !back && f.result == Outcome::Filled);
-        let fields: Vec<_> = fields.filter_map(|f| Some((f.target.clone(), input(&self.lim.inputs, &f.target)?.to_string()))).collect();
-        if !fields.is_empty() {
-            self.app.fill(&fields)?;
+        if self.map.screens[on].back.as_ref().is_none_or(|b| b.target != c.target) {
+            self.fill(&self.map.screens[on].controls.clone())?;
         }
         let s = self.app.tap(c)?;
         self.rules(Some(on), Some(c), "");
         Ok(s)
+    }
+
+    /// Types into those of a screen's controls that are fields to fill in; whether there are any
+    fn fill(&mut self, controls: &[Control]) -> Result<bool> {
+        let fields = controls.iter().filter(|f| f.result == Outcome::Filled);
+        let fields: Vec<_> = fields.filter_map(|f| Some((f.target.clone(), input(&self.lim.inputs, &f.target)?.to_string()))).collect();
+        if !fields.is_empty() {
+            self.app.fill(&fields)?;
+        }
+        Ok(!fields.is_empty())
     }
 
     /// Looks at the rules after the tap `by` on screen `on` (neither: the app's start), and notes those it broke
@@ -791,6 +806,14 @@ impl Walk<'_> {
             let Some(more) = self.app.scroll()?.filter(|s| s.front.contains(&self.map.app)) else { break };
             self.controls(&mut new, &more, true);
             new.keys.extend(keys(&more));
+        }
+        // a button may wait for the form to be filled in
+        if new.controls.iter().any(is_off) && self.fill(&new.controls).unwrap_or(false) {
+            let now = self.app.look()?;
+            let on: BTreeSet<_> = parts(&now).filter(|e| skip(e, self.lim).is_none()).filter_map(target).collect();
+            for c in new.controls.iter_mut().filter(|c| is_off(c) && on.contains(&c.target)) {
+                c.result = Outcome::Todo;
+            }
         }
         self.map.screens.push(new);
         let s = self.map.screens.len() - 1;
@@ -1029,7 +1052,7 @@ mod tests {
         }
 
         fn screen(&self) -> Snapshot {
-            let el = |role: &str, l: &str| El { role: role.into(), label: Some(l.trim_end_matches('*').into()), selected: l.ends_with('*'), enabled: true, layer: "app".into(), app: "com.fake".into(), ..Default::default() };
+            let el = |role: &str, l: &str| El { role: role.into(), label: Some(l.trim_end_matches('*').trim_end_matches(" (off)").into()), selected: l.ends_with('*'), enabled: !l.ends_with(" (off)"), layer: "app".into(), app: "com.fake".into(), ..Default::default() };
             let (name, controls) = &self.screens[self.at];
             Snapshot { front: vec!["com.fake".into()], elements: [el("heading", name)].into_iter().chain(controls.iter().map(|c| el(c.0, c.1))).collect(), ..Default::default() }
         }
@@ -1075,7 +1098,11 @@ mod tests {
             }
             Ok("ok".into())
         }
+        /// A button "... (off)" is disabled until something is typed
         fn fill(&mut self, fields: &[(String, String)]) -> Result<()> {
+            for c in &mut self.screens[self.at].1 {
+                c.1 = c.1.trim_end_matches(" (off)");
+            }
             self.taps.extend(fields.iter().map(|(f, t)| format!("{f}={t}")));
             Ok(())
         }
@@ -1152,12 +1179,12 @@ mod tests {
         let lim = Limits { inputs: vec![("email".into(), "a@b.c".into())], switches: true, ..Default::default() };
         let (mut m, mut app) = (Map { app: "com.fake".into(), ..Default::default() }, Fake::new());
         app.screens[0].1.push(("button", "Account", "Account"));
-        app.screens.push(("Account", vec![("button", "Back", "Home"), ("textfield", "Email", ""), ("textfield", "Nickname", ""), ("button", "Log in", "Orders")]));
+        app.screens.push(("Account", vec![("button", "Back", "Home"), ("textfield", "Email", ""), ("textfield", "Nickname", ""), ("button", "Log in (off)", "Orders")]));
         app.screens.push(("Orders", vec![("button", "Back", "Home"), ("text", "Order 12", "")]));
         walked(&mut m, &mut app, &lim);
         assert_eq!((result(&m, "Account", "textfield:Email"), result(&m, "Account", "button:Log in")), (Outcome::Filled, Outcome::Screen(m.screens.last().unwrap().id.clone())));
         assert!(matches!(result(&m, "Account", "textfield:Nickname"), Outcome::Skipped(_)));
-        assert!(app.taps.windows(2).any(|t| t == ["textfield:Email=a@b.c", "button:Log in"]) && !app.taps.windows(2).any(|t| t == ["textfield:Email=a@b.c", "button:Back"]), "{:?}", app.taps);
+        assert!(app.taps.windows(2).any(|t| t == ["textfield:Email=a@b.c", "button:Log in"]), "{:?}", app.taps);
         assert_eq!(app.taps.iter().filter(|t| *t == "switch:Wi-Fi").count() % 2, 0, "flipped back");
         assert!(!serde_json::to_string(&m).unwrap().contains("a@b.c"), "what is typed is not in the map");
         // the way through a form needs its texts

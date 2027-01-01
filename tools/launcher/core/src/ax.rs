@@ -147,6 +147,11 @@ pub struct El {
 }
 
 impl El {
+    /// A part of the software keyboard: a key, or a suggestion above them
+    pub fn of_keyboard(&self) -> bool {
+        self.role == "key" || self.window.contains("Keyboard")
+    }
+
     /// Where a tap goes: simax's `hit` (the switch inside a row, the app's activation point), else the visible centre
     pub fn tap_point(&self, screen: (f64, f64)) -> (f64, f64) {
         self.hit.map(|[x, y]| (x, y)).unwrap_or_else(|| self.center(screen))

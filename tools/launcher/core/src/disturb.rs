@@ -181,7 +181,7 @@ impl Seen {
             format!("{}{}{}{}", e.role, q(&e.label), q(&e.value), if e.selected { " [selected]" } else { "" })
         };
         // (not the keyboard: it goes when the app is left)
-        let its = || s.elements.iter().filter(|e| e.layer == "app" && e.role != "key" && !e.window.contains("Keyboard") && !e.ocr && (e.label.is_some() || e.value.is_some()));
+        let its = || s.elements.iter().filter(|e| e.layer == "app" && !e.of_keyboard() && !e.ocr && (e.label.is_some() || e.value.is_some()));
         Seen { on: its().filter(|e| !e.offscreen).map(text).collect(), all: its().map(text).collect() }
     }
 
