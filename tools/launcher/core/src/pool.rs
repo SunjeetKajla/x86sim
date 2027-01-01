@@ -339,6 +339,10 @@ pub fn ensure_watch(pool: &str, id: &str, log: &mut dyn FnMut(&str)) -> Result<S
         log(&format!("{wname}: cloned from {} in {:.1} s", tpl.name, t0.elapsed().as_secs_f64()));
     }
     let w = instance::find(&format!("device-a64-{wname}")).context("the new watch vanished")?;
+    // lean and minimal leave out wcd, without which the two are paired and WatchConnectivity never starts
+    if crate::features::turn_on(&phone.dir, &["sharing".into()])? {
+        log(&format!("{}: nearby devices on, for its watch (from its next start)", phone.name));
+    }
     let pairs = crate::pairs::list();
     match pairs.iter().find(|p| p.watch == w.udid) {
         Some(p) if p.phone == phone.udid => {

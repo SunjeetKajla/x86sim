@@ -532,6 +532,10 @@ does the same).
   | Maps, Photos, Files, Location | on | on | off | those apps and services fail |
   | Mail, Calendar and Contacts (contactsd, calaccessd, remindd) | on | on | off | CNContactStore and EventKit fail |
 
+  No set takes from a kind of device what it cannot do without (`keep` in `features-def.json`): a Vision Pro keeps
+  mobileassetd, as the room around you is a downloaded asset and its Home View hangs in black without it. A pool's phones with
+  a paired watch keep "AirDrop and nearby devices", which WatchConnectivity needs.
+
   A retail iPhone or iPad has the same sets over a real iOS's services, more of them, and with widgets on in full
   ([RETAIL.md](RETAIL.md#switching-parts-of-ios-off)).
 

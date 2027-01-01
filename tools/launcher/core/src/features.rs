@@ -64,12 +64,20 @@ impl Feature {
 pub struct Defs {
     pub features: Vec<Feature>,
     pub presets: BTreeMap<String, BTreeMap<String, bool>>,
+    /// what a kind of simulator (ios, tvos, watchos, xros) never goes without, whatever is switched off: service -> why
+    #[serde(default)]
+    pub keep: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl Defs {
     /// The features that kind of device has
     pub fn of(&self, retail: bool) -> impl Iterator<Item = &Feature> {
         self.features.iter().filter(move |f| f.offered(retail))
+    }
+
+    /// Whether that kind of simulator needs `service` with every feature off
+    pub fn keeps(&self, kind: &str, service: &str) -> bool {
+        self.keep.get(kind).is_some_and(|k| k.contains_key(service))
     }
 }
 
