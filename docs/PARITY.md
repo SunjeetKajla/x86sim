@@ -128,11 +128,12 @@ The `appinfo` to `darwinup` rows: checked against Xcode 27.2's `xcrun simctl` (i
 
 | `xcrun simctl` | x86Sim | Rating |
 |---|---|---|
-| `list` | `x86sim aot sim status`, `x86sim device list`, MCP `phones_list` / `sim_devices`; `xcrun simctl list [devices\|runtimes] [-j]` (x86Sim's `xcrun`) lists the devices with Apple's keys: UDID, state (Booted, Booting, Shutdown), `deviceTypeIdentifier`, `dataPath` (the device's `data/`) and `logPath`, and keeps a `device.plist` (Apple's keys, `lastUsedAt`) beside `data/` as CoreSimulator does in `Devices/<UDID>/` | same; not `dataPathSize` / `logPathSize`, and `list runtimes` has no `supportedDeviceTypes` |
+| the command itself | x86Sim's `xcrun simctl` (core `dev/simctl.rs`; on `PATH` from `x86sim dev setup`'s bin dir, else `x86sim tool xcrun simctl`) takes simctl's own command lines for the rows below and hands them to x86sim: a device by UDID, name or `booted`, Apple's errors and exit statuses (`Invalid device: X` / 148, `Invalid device type` / 146, `Invalid runtime` / 145, usage / 117) | close: `erase all` and `delete all` are refused (name the devices), `delete unavailable` keeps them and lists their names, `pbsync` is x86sim's only, no `runtime` / `personalization` |
+| `list` | `x86sim aot sim status`, `x86sim device list`, MCP `phones_list` / `sim_devices`; `xcrun simctl list [-j] [devices\|devicetypes\|runtimes\|pairs] [TERM]` lists them in Apple's format, the devices with Apple's keys: UDID, state (Booted, Booting, Shutdown), `deviceTypeIdentifier`, `dataPath` (the device's `data/`) and `logPath`, and keeps a `device.plist` (Apple's keys, `lastUsedAt`) beside `data/` as CoreSimulator does in `Devices/<UDID>/` | same; not `dataPathSize` / `logPathSize`, and `list runtimes` has no `supportedDeviceTypes` |
 | `create` | `x86sim device create --model M [NAME]`, MCP `sim_add_device` | same |
-| `boot`, `shutdown` | `x86sim start\|stop\|restart NAME`, MCP `sim_start` / `sim_stop` / `sim_restart` | same (start returns at once: wait with `x86sim wait home`) |
+| `boot`, `bootstatus`, `shutdown`, `reboot` | `x86sim start\|stop\|restart NAME`, MCP `sim_start` / `sim_stop` / `sim_restart` | same (start returns at once: wait with `x86sim wait home`, `xcrun simctl bootstatus`) |
 | `delete` | `x86sim device delete NAME [--stop]`, MCP `sim_delete`, the hub | same |
-| `rename` | the hub only | close |
+| `rename` | the hub, `xcrun simctl rename` | same |
 | `erase`, `clone` | `x86sim erase NAME`, `x86sim clone NAME NEW`, MCP `sim_erase` / `sim_clone` (phone off, named explicitly) | same |
 | `install`, `uninstall`, `launch`, `terminate`, `listapps`, `get_app_container` | same names | same (plus device builds) |
 | `openurl`, `addmedia`, `push`, `privacy`, `location`, `spawn` | same names | same; an https link of an installed app's associated domain opens the app, once `swcd` has the site's apple-app-site-association |
