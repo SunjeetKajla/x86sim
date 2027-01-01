@@ -342,6 +342,11 @@ There is one cache per rendering mode, because ikernel patches the shared cache'
 - **The key:** the dyld cache's UUID, ikernel's GNU build ID, and the CPU's features.
 - **After an update** the ikernel is another, so the key is. The first process then makes the image from the list of
   blocks in the one used last (`migrate_image`, kernel/jit.cpp), in a child of its own and before any guest code runs.
+- **A new device's first boot** has none of that. Where x86Sim ships a list of the blocks for its firmware
+  (`cli/libexec/arm64/retail-blocks-<firmware>.blk`: positions in the shared cache, no code), ikernel makes the first image
+  from it the same way (`--jit-blocks`). An iPhone 14's first boot: 7.3 GB at the peak instead of 13.7, half the CPU, its
+  home screen 7 s later (the image takes 15 s). To make a list: use a device of that firmware for some boots and apps, then
+  `ikernel --jit-list <scratch>/retail-jc-<firmware>-gpu/<newest>.bin OUT`.
 - **Old files go:** at each boot, other keys' files that no boot loaded for a day.
 - **What is never saved:** blocks with host calls (dynarmic's rule), so ikernel's random PACGA key is never in the
   image.

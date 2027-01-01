@@ -663,6 +663,12 @@ pub fn run(dir: &Path) -> Result<i32> {
             std::env::set_var("IDROID_JIT_CACHE_TRAINER", fw.trainer);
         }
         args.extend(["--jit-cache".into(), jc.display().to_string()]);
+        // where this firmware's code was run before (made by ikernel --jit-list): without an image yet, the first is made
+        // from it before iOS starts, which else translates everything as it comes, in every process
+        let blocks = crate::aot::repo_root().join(format!("cli/libexec/arm64/retail-blocks-{}.blk", fw.id()));
+        if blocks.is_file() {
+            args.extend(["--jit-blocks".into(), blocks.display().to_string()]);
+        }
         // the image of what every process ran, not the trainer alone (ikernel's union image, made anew on a boot that finds
         // enough new code). An iPhone starts with a third less CPU and 0.7 GB less memory, a Watch with half and
         // 1 GB
