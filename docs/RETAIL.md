@@ -35,7 +35,7 @@ for the Mac, 33 GB for the iPhone.
 
 **Memory:** plan for 16 GB, better 32. An iPhone uses about 5 GB while it runs, and gives some of that back when idle.
 The first start of a new iPhone or iPad takes 7 to 8 GB, that of a Vision Pro 9, and that of a Watch, an Apple TV or a
-HomeView 4 to 6.
+HomeView 4 to 6, and that of a Mac with some apps open 12.
 
 ## Start one
 
