@@ -4,7 +4,7 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::collections::BTreeMap;
-use x86sim_core::{apps, ax, axtree, devctl, devlife, flow, instance, maestro, pool, saved, sim};
+use x86sim_core::{apps, ax, axtree, devctl, devlife, flow, instance, maestro, pool, rules, saved, sim};
 
 /// A flow's phone: one device's MCP tools, and the boot steps its setup takes
 pub struct Phone(pub instance::Instance);
@@ -28,6 +28,12 @@ impl Phone {
             sim::stop(&self.0.dir)?;
         }
         Ok(())
+    }
+}
+
+impl AsRef<instance::Instance> for Phone {
+    fn as_ref(&self) -> &instance::Instance {
+        &self.0
     }
 }
 
@@ -114,12 +120,13 @@ pub fn tools(phone: &Value) -> Vec<Value> {
     let run_file = json!({"type": "string", "description": "the flow file (TOML or JSON) on this machine, a Maestro flow (.yaml) or a folder of Maestro flows"});
     let env = json!({"type": "object", "additionalProperties": {"type": "string"}, "description": "Maestro flows: their variables (maestro test -e)"});
     let tags = json!({"type": "array", "items": {"type": "string"}, "description": "a folder of Maestro flows: only those with one of these tags (include_tags), none with one of these (exclude_tags)"});
-    let inline = json!({"type": "object", "description": "the flow itself, as its JSON file has it: {name, setup: {app, reset, from_saved, env}, steps: [{\"tap\": \"General\"}, ...]}"});
+    let inline = json!({"type": "object", "description": "the flow itself, as its JSON file has it: {name, setup: {app, reset, from_saved, env}, steps: [{\"tap\": \"General\"}, ...], rules}"});
+    let rules = json!({"type": "array", "items": {"type": "object"}, "description": "what must hold after every step, besides the flow's own rules: {name, always | never: CONDITION} (when: only on a screen that shows this; after: from then on; until: no longer once this shows), {after: {tap: \"Save\"}, expect: {target: \"Saved\", timeout: 2}}, {at_most: 1, of: {request: \"POST /charge\"}, per: {tap: \"Pay\"}}. A condition is a target, or expect's arguments."});
     vec![
-        json!({"name": "flow_run", "description": "Run a flow: a test as a file of steps (TOML or JSON; docs/AGENT-TOOLS.md \"Flows\"). Its setup first (from_saved: the phone made again from a saved state; reset: none / app / restart / erase; env: sim_env's settings; app: terminated, then launched), then each step, one action each with the same arguments as its tool here (tap = \"General\", expect = {target = \"About\", timeout = 5}), until one fails. Every step is checked before the first one runs. Answers each step's result and time; for the failed one its error, the kind of failure (expect, timeout, not-found, crash: the setup app's new crash record, error) and the screen as text then. junit: also write a JUnit XML report to that file.",
-               "inputSchema": {"type": "object", "properties": {"phone": phone, "file": run_file, "flow": inline, "junit": {"type": "string"}, "env": env, "include_tags": tags, "exclude_tags": tags}}}),
+        json!({"name": "flow_run", "description": "Run a flow: a test as a file of steps (TOML or JSON; docs/AGENT-TOOLS.md \"Flows\"). Its setup first (from_saved: the phone made again from a saved state; reset: none / app / restart / erase; env: sim_env's settings; app: terminated, then launched), then each step, one action each with the same arguments as its tool here (tap = \"General\", expect = {target = \"About\", timeout = 5}), until one fails. Every step is checked before the first one runs. Answers each step's result and time; for the failed one its error, the kind of failure (expect, timeout, not-found, crash: the setup app's new crash record, rule: one of the rules was broken, error) and the screen as text then. junit: also write a JUnit XML report to that file.",
+               "inputSchema": {"type": "object", "properties": {"phone": phone, "file": run_file, "flow": inline, "junit": {"type": "string"}, "env": env, "include_tags": tags, "exclude_tags": tags, "rules": rules}}}),
         json!({"name": "flow_shrink", "description": "Shrink a failing flow to the fewest steps that still fail (delta debugging, ddmin: 1-minimal, removing any one more step makes it pass). Each try runs the flow's setup first, so give it one that resets what the steps change. Still fails: the same kind of failure at the same step (a crash of the app at any step); check: a shell command run after each try instead (the try's report as JSON in $X86SIM_FLOW_REPORT; exit 0: still fails). Results are cached by subset; max_tries (default 200) caps the tries. Writes the shrunk flow to out (default: FILE.min.toml beside the file) and answers which steps it kept, the tries and the time.",
-               "inputSchema": {"type": "object", "properties": {"phone": phone, "file": file, "flow": inline, "out": {"type": "string"}, "check": {"type": "string"}, "max_tries": {"type": "integer", "minimum": 1}}}}),
+               "inputSchema": {"type": "object", "properties": {"phone": phone, "file": file, "flow": inline, "out": {"type": "string"}, "check": {"type": "string"}, "max_tries": {"type": "integer", "minimum": 1}, "rules": rules}}}),
         json!({"name": "flow_record", "description": "Record a flow: start: from now on every action, wait_for, expect, wait and screenshot done on the phone (these tools, batch steps and the CLI's agent commands, by anyone) that succeeds becomes a step; app names the setup's app. stop: the recording written to out (TOML or JSON by its extension) and ended. status: the steps so far.",
                "inputSchema": {"type": "object", "properties": {"phone": phone, "action": {"type": "string", "enum": ["start", "stop", "status"]}, "out": {"type": "string"}, "app": {"type": "string"}}, "required": ["action"]}}),
     ]
@@ -134,6 +141,10 @@ fn flow_of(a: &Value) -> Result<(flow::Flow, Option<PathBuf>)> {
     }
 }
 
+fn rules_of(a: &Value) -> Vec<Value> {
+    a["rules"].as_array().cloned().unwrap_or_default()
+}
+
 /// A call of one of its tools (mod.rs FAMILIES asks it for no other)
 pub fn call(name: &str, a: &Value, phone: &dyn Fn() -> Result<instance::Instance>) -> Option<Result<Value>> {
     Some((|| -> Result<Value> {
@@ -143,10 +154,11 @@ pub fn call(name: &str, a: &Value, phone: &dyn Fn() -> Result<instance::Instance
                 let list = |k: &str| a[k].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
                 let path = flow::named(a["file"].as_str().unwrap_or(""));
                 let env = a["env"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| v.to_string(), str::to_string))).collect();
-                maestro_run(&path, (&list("include_tags"), &list("exclude_tags")), &env, a["junit"].as_str(), inst, &mut |_| {})
+                maestro_run(&path, (&list("include_tags"), &list("exclude_tags")), &env, &rules_of(a), a["junit"].as_str(), inst, &mut |_| {})
             }
             "flow_run" => {
-                let (f, _) = flow_of(a)?;
+                let (mut f, _) = flow_of(a)?;
+                f.rules.extend(rules_of(a));
                 let r = flow::run(&f, None, &mut Phone(inst));
                 if let Some(j) = a["junit"].as_str().filter(|j| !j.is_empty()) {
                     std::fs::write(j, r.junit())?;
@@ -154,7 +166,8 @@ pub fn call(name: &str, a: &Value, phone: &dyn Fn() -> Result<instance::Instance
                 x86sim_core::json::value(&r)
             }
             "flow_shrink" => {
-                let (f, file) = flow_of(a)?;
+                let (mut f, file) = flow_of(a)?;
+                f.rules.extend(rules_of(a));
                 let (s, _) = shrink(&f, file.as_deref(), a["out"].as_str(), a["check"].as_str(), a["max_tries"].as_u64().unwrap_or(200) as usize, &mut Phone(inst), &mut |l: &str| tracing::info!(component = "flow", "{l}"))?;
                 x86sim_core::json::value(&s)
             }
@@ -164,8 +177,8 @@ pub fn call(name: &str, a: &Value, phone: &dyn Fn() -> Result<instance::Instance
 }
 
 /// Runs the Maestro flow or folder at `path`: its report (a folder: every flow's) as JSON; `say` hears each flow's
-fn maestro_run(path: &Path, (include, exclude): (&[String], &[String]), env: &BTreeMap<String, String>, junit: Option<&str>, inst: instance::Instance, say: &mut dyn FnMut(&flow::Report)) -> Result<Value> {
-    let s = maestro::run_all(maestro::plan(path, include, exclude)?, env, &mut Phone(inst), say);
+fn maestro_run(path: &Path, (include, exclude): (&[String], &[String]), env: &BTreeMap<String, String>, rules: &[Value], junit: Option<&str>, inst: instance::Instance, say: &mut dyn FnMut(&flow::Report)) -> Result<Value> {
+    let s = maestro::run_all(maestro::plan(path, include, exclude)?, env, rules, &mut Phone(inst), say);
     if let Some(j) = junit.filter(|j| !j.is_empty()) {
         std::fs::write(j, flow::junit(&s.flows))?;
     }
@@ -214,7 +227,7 @@ fn record(inst: &instance::Instance, action: &str, out: Option<&str>, app: Optio
     }
 }
 
-/// `x86sim flow run FILE [-e K=V]... [--include-tags T,...] [--exclude-tags T,...] [--junit F] [--json] | shrink FILE [-o OUT] [--check CMD] [--max-tries N] [--json] |
+/// `x86sim flow run FILE [--rules FILE]... [-e K=V]... [--include-tags T,...] [--exclude-tags T,...] [--junit F] [--json] | shrink FILE [--rules FILE]... [-o OUT] [--check CMD] [--max-tries N] [--json] |
 /// record start [--app BUNDLEID] | stop OUT | status`
 pub fn main(mut a: Vec<String>) -> Result<i32> {
     use crate::x86sim_parts::args::{flag, opt};
@@ -224,6 +237,10 @@ pub fn main(mut a: Vec<String>) -> Result<i32> {
     let check = opt(&mut a, "--check");
     let max_tries = opt(&mut a, "--max-tries").map(|n| n.parse::<usize>().map_err(|_| anyhow!("--max-tries: a number, not {n:?}"))).transpose()?.unwrap_or(200);
     let app = opt(&mut a, "--app");
+    let mut more = vec![];
+    while let Some(f) = opt(&mut a, "--rules") {
+        more.extend(rules::load(Path::new(&f))?);
+    }
     let mut env = BTreeMap::new();
     while let Some(kv) = opt(&mut a, "-e").or_else(|| opt(&mut a, "--env")) {
         let (k, v) = kv.split_once('=').ok_or_else(|| x86sim_core::exit::fail(2, format!("-e: NAME=VALUE, not {kv:?}")))?;
@@ -235,10 +252,10 @@ pub fn main(mut a: Vec<String>) -> Result<i32> {
         bail!(x86sim_core::exit::fail(2, format!("flow: unknown option {x} (x86sim flow --help)")));
     }
     let inst = instance::load(&devlife::configured_device());
-    let usage = "x86sim flow run FILE|FOLDER [-e NAME=VALUE]... [--include-tags T,...] [--exclude-tags T,...] [--junit F] [--json] | shrink FILE [-o OUT] [--check CMD] [--max-tries N] [--json] | record start [--app BUNDLEID] | record stop OUT | record status";
+    let usage = "x86sim flow run FILE|FOLDER [--rules FILE]... [-e NAME=VALUE]... [--include-tags T,...] [--exclude-tags T,...] [--junit F] [--json] | shrink FILE [--rules FILE]... [-o OUT] [--check CMD] [--max-tries N] [--json] | record start [--app BUNDLEID] | record stop OUT | record status";
     match (a.first().map(String::as_str), a.get(1)) {
         (Some("run"), Some(file)) if maestro::is_maestro(&flow::named(file)) => {
-            let v = maestro_run(&flow::named(file), (&include, &exclude), &env, junit.as_deref(), inst, &mut |r| {
+            let v = maestro_run(&flow::named(file), (&include, &exclude), &env, &more, junit.as_deref(), inst, &mut |r| {
                 if !json {
                     print!("{}", r.text());
                 }
@@ -252,7 +269,8 @@ pub fn main(mut a: Vec<String>) -> Result<i32> {
             Ok(i32::from(v["ok"] != true))
         }
         (Some("run"), Some(file)) => {
-            let f = flow::Flow::load(&flow::named(file))?;
+            let mut f = flow::Flow::load(&flow::named(file))?;
+            f.rules.extend(more);
             let r = flow::run(&f, None, &mut Phone(inst));
             if let Some(j) = junit {
                 std::fs::write(&j, r.junit())?;
@@ -266,7 +284,8 @@ pub fn main(mut a: Vec<String>) -> Result<i32> {
         }
         (Some("shrink"), Some(file)) => {
             let file = flow::named(file);
-            let f = flow::Flow::load(&file)?;
+            let mut f = flow::Flow::load(&file)?;
+            f.rules.extend(more);
             let (s, min) = shrink(&f, Some(&file), out.as_deref(), check.as_deref(), max_tries, &mut Phone(inst), &mut |l: &str| eprintln!("{l}"))?;
             if json {
                 x86sim_core::json::print(&s)?;

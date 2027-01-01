@@ -886,6 +886,7 @@ One request (URLSession) or connection (other stacks)
 | `ms` | integer | always |  |
 | `ok` | boolean | always | every step ran and passed |
 | `phone` | string | always |  |
+| `rules` | [RuleResult] | optional | how each rule came out |
 | `schema` | 1 | always | the layout version of this JSON |
 | `setup` | [StepResult] | always |  |
 | `steps` | [StepResult] | always | the steps run (a shrink trial: only its subset), then those skipped after a failure |
@@ -897,9 +898,19 @@ Why a run failed: the step and the kind of failure ([`Failure::same`] tells a sh
 | field | type | present | meaning |
 |---|---|---|---|
 | `error` | string | always |  |
-| `kind` | string | always | expect (a check that failed), timeout (waited for something that did not come), not-found (nothing matched a target), crash (the setup's app crashed: a new crash record), setup (the setup failed), invalid (a step the tools do not take; nothing ran), error (anything else) |
+| `kind` | string | always | expect (a check that failed), timeout (waited for something that did not come), not-found (nothing matched a target), crash (the setup's app crashed: a new crash record), rule (a rule was broken after the step), setup (the setup failed), invalid (a step the tools do not take; nothing ran), error (anything else) |
 | `step` | integer | always | the failing step's number in the flow file (0: the setup or the flow itself) |
-| `tool` | string | always |  |
+| `tool` | string | always | the failing step's tool; the name of a rule that was broken |
+
+`RuleResult`
+
+How a rule came out
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `checked` | integer | always | how often it was looked at |
+| `name` | string | always |  |
+| `status` | string | always | held, broken, or unchecked (nothing it speaks of came up: its `when` or `after` never did) |
 
 `StepResult`
 
@@ -946,9 +957,9 @@ Why a run failed: the step and the kind of failure ([`Failure::same`] tells a sh
 | field | type | present | meaning |
 |---|---|---|---|
 | `error` | string | always |  |
-| `kind` | string | always | expect (a check that failed), timeout (waited for something that did not come), not-found (nothing matched a target), crash (the setup's app crashed: a new crash record), setup (the setup failed), invalid (a step the tools do not take; nothing ran), error (anything else) |
+| `kind` | string | always | expect (a check that failed), timeout (waited for something that did not come), not-found (nothing matched a target), crash (the setup's app crashed: a new crash record), rule (a rule was broken after the step), setup (the setup failed), invalid (a step the tools do not take; nothing ran), error (anything else) |
 | `step` | integer | always | the failing step's number in the flow file (0: the setup or the flow itself) |
-| `tool` | string | always |  |
+| `tool` | string | always | the failing step's tool; the name of a rule that was broken |
 <!-- /fields -->
 
 ### flow-suite
@@ -973,9 +984,9 @@ Why a run failed: the step and the kind of failure ([`Failure::same`] tells a sh
 | field | type | present | meaning |
 |---|---|---|---|
 | `error` | string | always |  |
-| `kind` | string | always | expect (a check that failed), timeout (waited for something that did not come), not-found (nothing matched a target), crash (the setup's app crashed: a new crash record), setup (the setup failed), invalid (a step the tools do not take; nothing ran), error (anything else) |
+| `kind` | string | always | expect (a check that failed), timeout (waited for something that did not come), not-found (nothing matched a target), crash (the setup's app crashed: a new crash record), rule (a rule was broken after the step), setup (the setup failed), invalid (a step the tools do not take; nothing ran), error (anything else) |
 | `step` | integer | always | the failing step's number in the flow file (0: the setup or the flow itself) |
-| `tool` | string | always |  |
+| `tool` | string | always | the failing step's tool; the name of a rule that was broken |
 
 `Report`
 
@@ -988,9 +999,20 @@ Why a run failed: the step and the kind of failure ([`Failure::same`] tells a sh
 | `ms` | integer | always |  |
 | `ok` | boolean | always | every step ran and passed |
 | `phone` | string | always |  |
+| `rules` | [RuleResult] | optional | how each rule came out |
 | `schema` | 1 | always | the layout version of this JSON |
 | `setup` | [StepResult] | always |  |
 | `steps` | [StepResult] | always | the steps run (a shrink trial: only its subset), then those skipped after a failure |
+
+`RuleResult`
+
+How a rule came out
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `checked` | integer | always | how often it was looked at |
+| `name` | string | always |  |
+| `status` | string | always | held, broken, or unchecked (nothing it speaks of came up: its `when` or `after` never did) |
 
 `StepResult`
 

@@ -7,7 +7,7 @@ use x86sim_core::{ax, axact, instance};
 /// wait_for's conditions (the tool itself is mcp.rs's): added to its schema
 pub fn extend_wait_for(t: &mut Value) {
     if t["name"] == "wait_for" {
-        for (k, ty) in [("value", "string"), ("label", "string"), ("contains", "string"), ("enabled", "boolean"), ("selected", "boolean"), ("focused", "boolean"), ("count", "integer")] {
+        for (k, ty) in [("value", "string"), ("label", "string"), ("contains", "string"), ("enabled", "boolean"), ("selected", "boolean"), ("focused", "boolean"), ("count", "integer"), ("min", "number"), ("max", "number")] {
             t["inputSchema"]["properties"][k] = json!({"type": ty});
         }
         if let Some(d) = t["description"].as_str() {
@@ -33,9 +33,9 @@ pub fn tools(phone: &Value) -> Vec<Value> {
                    "stop_on_error": {"type": "boolean"}, "after": after}, "required": ["steps"]}}),
         json!({"name": "wait", "description": "Let time pass: wait `seconds` (0 to 600) and do nothing else, e.g. to let a game play on between inputs, or between batch steps. still=true (or no seconds): wait until the phone's screen stands still instead (nothing moved for 250 ms; a blinking caret, the clock or a spinner do not count), at most `seconds` (default 10); answers how long that took, or that it was still changing (a video, a game), and with after=full / diff the screen then (default none). Cancellable like other long calls. To wait for something to show, use wait_for / expect instead.",
                "inputSchema": {"type": "object", "properties": {"phone": phone, "seconds": {"type": "number", "minimum": 0, "maximum": 600}, "still": {"type": "boolean"}, "after": after}}}),
-        json!({"name": "expect", "description": "Check the screen: an element matching target (@ref, id:..., label text as tap matches it: exact, prefix, then a part of the label or value) is there (exists, default true; false: none is) and meets every condition given: label (equals), value (equals), contains (in label or value), enabled, selected, focused, count (exactly that many match). A condition about a field (value, focused) also finds the field beside a matching label. Answers PASS with the element; FAIL (an error) with what was found instead: the matching elements and which condition each misses, or the elements nearest by text. timeout (seconds, default 0) waits on new frames for it to become true.",
+        json!({"name": "expect", "description": "Check the screen: an element matching target (@ref, id:..., label text as tap matches it: exact, prefix, then a part of the label or value) is there (exists, default true; false: none is) and meets every condition given: label (equals), value (equals), contains (in label or value), enabled, selected, focused, count (exactly that many match), min / max (the first number in its value, else its label). A condition about a field (value, focused) also finds the field beside a matching label. Answers PASS with the element; FAIL (an error) with what was found instead: the matching elements and which condition each misses, or the elements nearest by text. timeout (seconds, default 0) waits on new frames for it to become true.",
                "inputSchema": {"type": "object", "properties": {"phone": phone, "target": {"type": "string"}, "exists": {"type": "boolean"}, "label": {"type": "string"}, "value": {"type": "string"}, "contains": {"type": "string"},
-                   "enabled": {"type": "boolean"}, "selected": {"type": "boolean"}, "focused": {"type": "boolean"}, "count": {"type": "integer"}, "timeout": {"type": "number"}}, "required": ["target"]}}),
+                   "enabled": {"type": "boolean"}, "selected": {"type": "boolean"}, "focused": {"type": "boolean"}, "count": {"type": "integer"}, "min": {"type": "number"}, "max": {"type": "number"}, "timeout": {"type": "number"}}, "required": ["target"]}}),
     ]
 }
 

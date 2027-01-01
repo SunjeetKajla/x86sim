@@ -120,6 +120,8 @@ fn run(mut args: Vec<String>) -> Result<()> {
     let hold = opt("--hold");
     let wait = opt("--wait");
     let (xlabel, xvalue, xcontains, xcount) = (opt("--label"), opt("--value"), opt("--contains"), opt("--count"));
+    let num = |s: &Option<String>| s.as_deref().and_then(|n| n.parse::<f64>().ok());
+    let xmin = num(&opt("--min"));
     // --marks [actionable]: the value is optional (after every opt(): the closure borrows args)
     let shot = crate::x86sim_parts::args::need(&mut args, "--screenshot")?;
     let marks = match args.iter().position(|a| a == "--marks") {
@@ -155,7 +157,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
     // x86sim flow record: this command as the MCP call it is (x86sim_core::flow::record_step), kept once it succeeded
     let recorded = if x86sim_core::flow::recording(&inst.dir) {
         let conds = serde_json::json!({"label": xlabel, "value": xvalue, "contains": xcontains, "count": xcount.as_deref().and_then(|c| c.parse::<i64>().ok()),
-                                       "enabled": enabled, "selected": selected, "focused": focused});
+                                       "enabled": enabled, "selected": selected, "focused": focused, "min": xmin, "max": num(&max)});
         let o = CliOpts { ms: ms.clone(), at: at.clone(), dir: dir.clone(), timeout: timeout.clone(), into: into.clone(), submit_tap: submit_tap.clone(), hold: hold.clone(), conds, gone, clear, submit, keys, append, kill, kdown, kup };
         cli_step(&cmd, &args, &rest, &o)
     } else {
@@ -293,11 +295,11 @@ fn run(mut args: Vec<String>) -> Result<()> {
             print(ax::scroll_to(&inst, &rest, dir.as_deref().unwrap_or("down"), max.and_then(|m| m.parse().ok()).unwrap_or(10), after)?)
         }
         "expect" | "wait-for" | "waitfor"
-            if cmd == "expect" || xlabel.is_some() || xvalue.is_some() || xcontains.is_some() || xcount.is_some() || enabled.is_some() || selected.is_some() || focused.is_some() =>
+            if cmd == "expect" || xlabel.is_some() || xvalue.is_some() || xcontains.is_some() || xcount.is_some() || enabled.is_some() || selected.is_some() || focused.is_some() || xmin.is_some() || max.is_some() =>
         {
             need("a target")?;
             let x =
-                x86sim_core::axact::Expect { exists: gone.then_some(false), label: xlabel, value: xvalue, contains: xcontains, enabled, selected, focused, count: xcount.and_then(|c| c.parse().ok()) };
+                x86sim_core::axact::Expect { exists: gone.then_some(false), label: xlabel, value: xvalue, contains: xcontains, enabled, selected, focused, count: xcount.and_then(|c| c.parse().ok()), min: xmin, max: num(&max) };
             let dflt = if cmd == "expect" { 0.0 } else { 20.0 };
             let t = Duration::from_secs_f64(timeout.and_then(|t| t.parse().ok()).unwrap_or(dflt));
             print(x86sim_core::axact::expect(&inst, &rest, &x, t)?)

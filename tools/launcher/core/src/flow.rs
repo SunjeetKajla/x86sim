@@ -18,9 +18,11 @@
 //! An action's value is its main argument (tap's target, type's text, wait's seconds; [`MAIN_ARG`]) or a table of the
 //! MCP tool's arguments. Actions are named as the CLI (`wait-for`, `launch`) or the MCP tool (`wait_for`, `app_launch`)
 //! names them; any tool that acts on one phone can be a step with a table. A batch step (`{tool = "tap", target =
-//! "General"}`) is one too. A step may carry a `name` for the report.
+//! "General"}`) is one too. A step may carry a `name` for the report. `[[rules]]` say what must hold after every step
+//! ([`crate::rules`]).
 use crate::ddmin;
 use crate::json::Schema;
+use crate::rules::{self, Act, Eyes, RuleResult, Watch};
 use anyhow::{anyhow, bail, Context, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -110,6 +112,11 @@ impl Step {
         );
         anyhow::ensure!(!step.args.contains_key("phone") && !step.args.contains_key("device"), "{}: a step acts on the flow's phone (no phone / device)", step.tool);
         Ok(step)
+    }
+
+    /// Its main argument (tap's target, type's text), when it has one
+    pub fn main(&self) -> Option<&str> {
+        self.args.get(main_arg(&self.tool)?)?.as_str()
     }
 
     /// The step as a call answered it (a recording): `phone`, `device` and `after` left out
@@ -243,6 +250,9 @@ pub struct Flow {
     #[serde(skip_serializing_if = "Setup::is_empty")]
     pub setup: Setup,
     pub steps: Vec<Value>,
+    /// what must hold after every step ([`crate::rules`])
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<Value>,
 }
 
 impl Flow {
@@ -250,6 +260,7 @@ impl Flow {
     pub fn parse(text: &str, toml: bool) -> Result<Flow> {
         let f: Flow = if toml { ::toml::from_str(text).map_err(|e| anyhow!("{e}"))? } else { serde_json::from_str(text)? };
         f.steps()?;
+        rules::parse(&f.rules)?;
         if let Some(r) = &f.setup.reset {
             anyhow::ensure!(RESETS.contains(&r.as_str()), "setup.reset: one of {}, not {r:?}", RESETS.join(", "));
         }
@@ -281,9 +292,9 @@ impl Flow {
         if !toml {
             return Ok(serde_json::to_string_pretty(self)? + "\n");
         }
-        let mut o = ::toml::to_string(&Flow { steps: vec![], ..self.clone() })?.replace("steps = []\n", "");
-        for s in &self.steps {
-            o += "\n[[steps]]\n";
+        let mut o = ::toml::to_string(&Flow { steps: vec![], rules: vec![], ..self.clone() })?.replace("steps = []\n", "");
+        for (head, s) in self.rules.iter().map(|r| ("rules", r)).chain(self.steps.iter().map(|s| ("steps", s))) {
+            o += &format!("\n[[{head}]]\n");
             for (k, v) in s.as_object().into_iter().flatten() {
                 o += &format!("{} = {}\n", toml_key(k), toml_inline(v)?);
             }
@@ -346,7 +357,7 @@ pub fn named(arg: &str) -> PathBuf {
     flows_dir().join(if p.extension().is_some() { arg.to_string() } else { format!("{arg}.toml") })
 }
 
-fn is_toml(p: &Path) -> bool {
+pub(crate) fn is_toml(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case("toml"))
 }
 
@@ -360,7 +371,7 @@ fn without_nulls(v: Value) -> Value {
 }
 
 /// What a flow runs on: one phone's agent tools (the binary's MCP dispatch, in its process) and what the setup needs
-pub trait Phone {
+pub trait Phone: Eyes {
     /// The phone's name, for the report
     fn name(&self) -> String;
     /// Whether `tool` with `args` is a call it takes (the tool exists, its arguments are its own): every step is
@@ -406,18 +417,19 @@ pub struct StepResult {
 pub struct Failure {
     /// the failing step's number in the flow file (0: the setup or the flow itself)
     pub step: usize,
+    /// the failing step's tool; the name of a rule that was broken
     pub tool: String,
     /// expect (a check that failed), timeout (waited for something that did not come), not-found (nothing matched a
-    /// target), crash (the setup's app crashed: a new crash record), setup (the setup failed), invalid (a step the
-    /// tools do not take; nothing ran), error (anything else)
+    /// target), crash (the setup's app crashed: a new crash record), rule (a rule was broken after the
+    /// step), setup (the setup failed), invalid (a step the tools do not take; nothing ran), error (anything else)
     pub kind: String,
     pub error: String,
 }
 
 impl Failure {
-    /// The same failure as `o`: the same kind at the same step; a crash of the app at any step
+    /// The same failure as `o`: the same kind at the same step; a crash of the app or the same rule at any step
     pub fn same(&self, o: &Failure) -> bool {
-        self.kind == o.kind && (self.kind == "crash" || self.step == o.step)
+        self.kind == o.kind && (self.kind == "crash" || if self.kind == "rule" { self.tool == o.tool } else { self.step == o.step })
     }
 }
 
@@ -448,6 +460,9 @@ pub struct Report {
     pub setup: Vec<StepResult>,
     /// the steps run (a shrink trial: only its subset), then those skipped after a failure
     pub steps: Vec<StepResult>,
+    /// how each rule came out
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<RuleResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<Failure>,
 }
@@ -489,6 +504,14 @@ pub fn run(flow: &Flow, keep: Option<&[usize]>, phone: &mut dyn Phone) -> Report
             return r;
         }
     }
+    let app = flow.setup.app.as_deref();
+    let mut watch = match rules::parse(&flow.rules).map_err(|e| ("invalid", e)).and_then(|v| Watch::start(v, app.unwrap_or(""), phone).map_err(|e| ("setup", e))) {
+        Ok(w) => w,
+        Err((kind, e)) => {
+            r.failure = fail(0, "rules", kind, format!("{e:#}"));
+            return r;
+        }
+    };
     for st in flow.setup.plan() {
         let t = Instant::now();
         let res = st.run(phone);
@@ -503,12 +526,12 @@ pub fn run(flow: &Flow, keep: Option<&[usize]>, phone: &mut dyn Phone) -> Report
         };
         r.setup.push(done);
         if !ok {
+            r.rules = watch.finish(phone);
             r.steps = chosen.iter().map(|(i, s)| skipped(*i, s)).collect();
             r.ms = t0.elapsed().as_millis() as u64;
             return r;
         }
     }
-    let app = flow.setup.app.as_deref();
     let mark0 = app.map(|a| phone.crash_mark(a));
     for (k, (i, s)) in chosen.iter().enumerate() {
         let t = Instant::now();
@@ -516,21 +539,27 @@ pub fn run(flow: &Flow, keep: Option<&[usize]>, phone: &mut dyn Phone) -> Report
         let ms = t.elapsed().as_millis() as u64;
         let crashed = app.and_then(|a| phone.crash_mark(a).filter(|m| mark0.as_ref() != Some(&Some(m.clone()))));
         let step = s.label.clone().unwrap_or_else(|| s.line());
+        let broken = if res.is_ok() && crashed.is_none() { watch.step(Some(&Act::of(s)), phone).or_else(|| if k + 1 == chosen.len() { watch.end(phone) } else { None }) } else { None };
+        let mut tool = s.tool.as_str();
         let err = match (&res, &crashed) {
             (_, Some(m)) => Some(("crash", format!("{} crashed (new crash record {m}){}", app.unwrap_or(""), res.as_ref().err().map(|e| format!("; the step: {e:#}")).unwrap_or_default()))),
             (Err(e), None) => Some((kind_of(&s.tool, &format!("{e:#}")), format!("{e:#}"))),
-            (Ok(_), None) => None,
+            (Ok(_), None) => broken.as_ref().map(|(name, what)| {
+                tool = name;
+                ("rule", rules::broken(name, what))
+            }),
         };
         match err {
             None => r.steps.push(StepResult { n: i + 1, step, status: "passed".into(), ms, output: res.ok().map(|o| step_line(&o)), ..Default::default() }),
             Some((kind, error)) => {
-                r.failure = fail(i + 1, &s.tool, kind, error.clone());
+                r.failure = fail(i + 1, tool, kind, error.clone());
                 r.steps.push(StepResult { n: i + 1, step, status: "failed".into(), ms, error: Some(error), screen: Some(phone.screen()), ..Default::default() });
                 r.steps.extend(chosen[k + 1..].iter().map(|(i, s)| skipped(*i, s)));
                 break;
             }
         }
     }
+    r.rules = watch.finish(phone);
     r.ok = r.failure.is_none();
     r.ms = t0.elapsed().as_millis() as u64;
     r
@@ -562,6 +591,9 @@ impl Report {
             }
         };
         self.setup.iter().chain(&self.steps).for_each(|s| line(&mut o, s));
+        if !self.rules.is_empty() {
+            o += &rules::line(&self.rules);
+        }
         let ran = self.steps.iter().filter(|s| s.status != "skipped").count();
         let warned = self.steps.iter().filter(|s| s.status == "warned").count();
         let passed = self.steps.iter().filter(|s| s.status == "passed").count();
@@ -784,7 +816,7 @@ pub fn record_flow(dev: &Path, name: &str) -> Result<Flow> {
     let head: Value = lines.next().map(serde_json::from_str).transpose()?.unwrap_or_default();
     let steps = lines.map(serde_json::from_str).collect::<std::result::Result<Vec<Value>, _>>()?;
     let setup = Setup { app: head["app"].as_str().map(str::to_string), ..Default::default() };
-    Ok(Flow { name: name.into(), setup, steps })
+    Ok(Flow { name: name.into(), setup, steps, ..Default::default() })
 }
 
 /// Ends the recording: the flow written to `out` (TOML or JSON by its extension)
@@ -802,6 +834,7 @@ pub fn record_stop(dev: &Path, out: &Path) -> Result<Flow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ax::Snapshot;
     use std::collections::HashSet;
 
     #[test]
@@ -875,6 +908,18 @@ mod tests {
         restores: usize,
     }
 
+    impl Eyes for Fake {
+        fn look(&mut self) -> Result<Snapshot> {
+            bail!("no elements")
+        }
+        fn requests(&mut self, _: &str, _: &str, _: f64) -> Vec<String> {
+            vec![]
+        }
+        fn capture(&mut self, _: &str, _: bool) -> Result<bool> {
+            Ok(false)
+        }
+    }
+
     impl Phone for Fake {
         fn name(&self) -> String {
             "fake".into()
@@ -918,7 +963,7 @@ mod tests {
     }
 
     fn flow(app: bool, steps: Vec<Value>) -> Flow {
-        Flow { name: "t".into(), setup: Setup { app: app.then(|| "com.x".into()), ..Default::default() }, steps }
+        Flow { name: "t".into(), setup: Setup { app: app.then(|| "com.x".into()), ..Default::default() }, steps, ..Default::default() }
     }
 
     #[test]
@@ -978,6 +1023,18 @@ mod tests {
         let mut f = flow(true, steps);
         f.setup.reset = Some("app".into());
         struct Right(Fake);
+        impl Eyes for Right {
+            fn look(&mut self) -> Result<Snapshot> {
+                self.0.look()
+            }
+            fn requests(&mut self, a: &str, f: &str, s: f64) -> Vec<String> {
+                self.0.requests(a, f, s)
+            }
+            fn capture(&mut self, a: &str, on: bool) -> Result<bool> {
+                self.0.capture(a, on)
+            }
+        }
+
         impl Phone for Right {
             fn name(&self) -> String {
                 self.0.name()
