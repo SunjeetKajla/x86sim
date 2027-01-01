@@ -1601,38 +1601,11 @@ void GuestThread::InterpreterFallback(u64 pc, size_t n) {
 }
 
 // "file+offset" of a guest address outside the shared cache (from /proc/self/maps), for crash reports.
-static std::mutex g_stub_syms_mu;
-// A stub's exports, for reports only: their names in one text (a string for each took every process 0.2 MB)
-struct StubSyms {
-    std::vector<std::pair<u64, uint32_t>> at;  // sorted: offset in the file, where its name starts
-    std::string names;                         // each with its NUL
-};
-static std::map<std::string, StubSyms> g_stub_syms;  // by file name
-void register_stub_symbols(const std::string &file, std::vector<std::pair<u64, std::string>> fn) {
-    std::sort(fn.begin(), fn.end());
-    StubSyms s;
-    s.at.reserve(fn.size());
-    for (const auto &[off, name] : fn) {
-        s.at.emplace_back(off, (uint32_t)s.names.size());
-        s.names.append(name.c_str(), name.size() + 1);
-    }
-    s.names.shrink_to_fit();
-    std::lock_guard<std::mutex> l(g_stub_syms_mu);
-    g_stub_syms[file] = std::move(s);
-}
 static std::string stub_symbol(const char *path, u64 off) {  // "/memfd:libsystem_kernel.dylib (deleted)"
     if (strncmp(path, "/memfd:", 7) != 0) return "";
     std::string file(path + 7);
     if (auto sp = file.find(" (deleted)"); sp != std::string::npos) file.resize(sp);
-    std::lock_guard<std::mutex> l(g_stub_syms_mu);
-    auto it = g_stub_syms.find(file);
-    if (it == g_stub_syms.end()) return "";
-    const auto &v = it->second.at;
-    auto u = std::upper_bound(v.begin(), v.end(), std::make_pair(off, ~0u));
-    if (u == v.begin()) return "";
-    --u;
-    char b[300]; snprintf(b, sizeof b, " (%s+%#lx)", it->second.names.c_str() + u->second, (unsigned long)(off - u->first));
-    return b;
+    return stub_export_at(file, off);
 }
 // "cache" for the dyld cache (its file's mappings, its private anonymous pieces, or nothing mapped in its window),
 // else the file and offset. An app's own images also load inside the cache's window (a Unity 6 player's
