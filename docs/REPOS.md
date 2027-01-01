@@ -21,6 +21,7 @@ the x86sim fork (SSH for the ones in the first part of the table, HTTPS for the 
 | `external/darling/src/external/libunwind` | git@github.com:x86sim/darling-libunwind.git | darlinghq/darling-libunwind (`main`) | `a91da1a0` |
 | `external/darling/src/external/objc4` | git@github.com:x86sim/darling-objc4.git | darlinghq/darling-objc4 (`master`) | `1a12df76` |
 | `external/darling/src/external/sqlite` | git@github.com:x86sim/darling-sqlite.git | darlinghq/darling-sqlite (`master`) | `3472e256` |
+| `external/darling/src/external/libmalloc` | git@github.com:x86sim/darling-libmalloc.git | darlinghq/darling-libmalloc (`main`) | `b17e7381` |
 | `external/metal2vulkan` | git@github.com:x86sim/metal2vulkan.git | steelbrain/metal2vulkan (`master`) | `036d8369` |
 | `external/dynarmic` | git@github.com:x86sim/dynarmic.git | azahar-emu/dynarmic | - |
 | `external/idroid` | git@github.com:x86sim/iDroid.git | tiann/iDroid (`main`) | `d88e53e` |
@@ -171,7 +172,7 @@ this repo the commits it pins.
 git clone git@github.com:x86sim/x86sim.git && cd x86sim
 make submodules     # external/darling and external/dynarmic (recursive, x86sim branches), external/metal2vulkan
 # our Darling submodules are checked out detached at the x86sim commits; to work on them:
-for d in xnu darlingserver libkqueue iokitd libplatform libpthread dyld libunwind objc4 sqlite; do
+for d in xnu darlingserver libkqueue iokitd libplatform libpthread libmalloc dyld libunwind objc4 sqlite; do
   git -C external/darling/src/external/$d checkout x86sim
 done
 git -C external/darling checkout x86sim; git -C external/metal2vulkan checkout x86sim
