@@ -1,13 +1,21 @@
 use super::*;
 
-fn el(r: &str, role: &str, label: &str, id: &str, frame: [f64; 4]) -> El {
-    El { r: r.into(), role: role.into(), label: Some(label.into()).filter(|l: &String| !l.is_empty()), id: Some(id.into()).filter(|i: &String| !i.is_empty()), frame, enabled: true, layer: "app".into(), ..Default::default() }
+/// An element of a tree: its text, identifier, place and parent
+fn node(label: &str, id: &str, [x, y, w, h]: [i64; 4], parent: Option<usize>) -> Node {
+    let some = |s: &str| Some(s.to_string()).filter(|s| !s.is_empty());
+    Node { label: some(label), id: some(id), at: [x, y, x + w, y + h], enabled: true, parent, ..Default::default() }
+}
+
+fn el(_: &str, _: &str, label: &str, id: &str, [x, y, w, h]: [f64; 4]) -> Node {
+    node(label, id, [x as i64, y as i64, w as i64, h as i64], None)
 }
 
 /// A phone that shows one screen per tap made on it
 #[derive(Default)]
 struct Fake {
-    screens: Vec<Vec<El>>,
+    screens: Vec<Vec<Node>>,
+    /// over the app on the first screen: SpringBoard's question
+    question: Vec<El>,
     calls: Vec<String>,
     cleared: usize,
 }
@@ -44,8 +52,9 @@ impl flow::Phone for Fake {
 }
 
 impl Phone for Fake {
-    fn snapshot(&mut self) -> Result<Snapshot> {
-        Ok(Snapshot { screen: (400.0, 800.0), elements: self.screens.first().cloned().unwrap_or_default(), ..Default::default() })
+    fn tree(&mut self, _: bool) -> Result<Tree> {
+        let elements = if self.screens.len() > 1 { self.question.clone() } else { vec![] };
+        Ok(Tree { nodes: self.screens.first().cloned().unwrap_or_default(), snap: crate::ax::Snapshot { screen: (400.0, 800.0), elements, ..Default::default() } })
     }
     fn taps(&mut self, at: (f64, f64), n: u32, _: Duration) -> Result<()> {
         self.calls.push(format!("taps {at:?} x{n}"));
@@ -61,7 +70,7 @@ fn flow_of(text: &str) -> Result<Flow> {
     Flow::parse(text, Path::new("/nowhere/t.yaml"), &[])
 }
 
-fn play(text: &str, screens: Vec<Vec<El>>) -> (Report, Fake) {
+fn play(text: &str, screens: Vec<Vec<Node>>) -> (Report, Fake) {
     let mut p = Fake { screens, ..Default::default() };
     let env = BTreeMap::from([("WHO".to_string(), "Ann".to_string())]);
     (run(&flow_of(text).unwrap(), &env, &mut p), p)
@@ -73,8 +82,8 @@ fn statuses(r: &Report) -> Vec<&str> {
 
 #[test]
 fn scalars_stay_as_written() {
-    let d = documents("a: 0612\nb: 1.10\nc: true\nd: 'true'\ne:\nf: &x [1, 2]\ng: *x\n").unwrap();
-    assert_eq!(d, [json!({"a": "0612", "b": "1.10", "c": true, "d": "true", "e": null, "f": ["1", "2"], "g": ["1", "2"]})]);
+    let d = documents("a: 0612\nb: 1.10\nn: 3\nc: true\nd: 'true'\ne:\nf: &x [1, 2]\ng: *x\n").unwrap();
+    assert_eq!(d, [json!({"a": "0612", "b": "1.10", "n": 3, "c": true, "d": "true", "e": null, "f": [1, 2], "g": [1, 2]})]);
 }
 
 #[test]
@@ -97,38 +106,54 @@ fn what_is_no_maestro_flow_is_said() {
     assert!(play(&format!("appId: a\n---\n- runFlow:\n    when:\n      platform: Android\n    commands:\n    {ai}"), vec![]).0.ok);
 }
 
+/// What Maestro 2.14 answers to the same questions on Apple's simulator
 #[test]
 fn selectors_match_as_maestros() {
-    let els = [
-        el("e1", "cell", "Item 1, new", "row.1", [0.0, 100.0, 400.0, 50.0]),
-        el("e2", "text", "Item 1", "", [10.0, 110.0, 100.0, 20.0]),
-        el("e3", "button", "Delete", "del", [300.0, 110.0, 80.0, 30.0]),
-        el("e4", "cell", "Item 2", "row.2", [0.0, 150.0, 400.0, 50.0]),
-        el("e5", "button", "Delete", "del", [300.0, 160.0, 80.0, 30.0]),
-        el("e6", "button", "Don\u{2019}t Allow", "com.x:id/no", [0.0, 300.0, 400.0, 400.0]),
+    let mut els = vec![
+        node("", "the.table", [0, 0, 400, 800], None),
+        node("", "row.1", [0, 100, 400, 50], Some(0)),
+        node("Item 1", "", [10, 110, 100, 20], Some(1)),
+        node("iPhone, new", "", [200, 110, 90, 20], Some(1)),
+        node("Delete", "del", [300, 110, 80, 30], Some(1)),
+        node("Delete", "", [320, 115, 40, 20], Some(4)),
+        node("", "com.x:id/row2", [0, 150, 400, 50], Some(0)),
+        node("Item 2\nof two", "", [10, 160, 100, 20], Some(6)),
+        node("Delete", "del", [300, 160, 80, 30], Some(6)),
+        node("\u{c4}rger", "", [0, 900, 400, 400], Some(0)),
+        node("", "mail", [0, 300, 400, 40], None),
+        node("Don\u{2019}t Allow", "", [0, 350, 40, 40], None),
     ];
-    let all: Vec<&El> = els.iter().collect();
-    let hits = |sel: Value| select(&sel, &all).unwrap().iter().map(|e| e.r.clone()).collect::<Vec<_>>();
-    // the whole text, any case; a part needs .*
-    assert_eq!(hits(json!("item 1")), ["e2"]);
-    assert!(hits(json!("Item")).is_empty());
-    // a row's texts read as one: each by itself, when no element is that text
-    assert_eq!(hits(json!("new")), ["e1"]);
-    // a row and the text in it: the innermost
-    assert_eq!(hits(json!("Item.*")), ["e2", "e4"]);
-    assert_eq!(hits(json!("Don't Allow")), ["e6"]);
-    assert_eq!(hits(json!({"id": "no"})), ["e6"]);
-    assert_eq!(hits(json!({"id": "row\\.\\d"})), ["e1", "e4"]);
-    assert_eq!(hits(json!({"text": "Delete", "index": "1"})), ["e5"]);
-    assert_eq!(hits(json!({"text": "Delete", "index": "-1"})), ["e5"]);
-    assert_eq!(hits(json!({"text": "Delete", "below": "Item 2"})), ["e5"]);
-    assert_eq!(hits(json!({"text": "Delete", "childOf": {"id": "row.1"}})), ["e3"]);
-    assert_eq!(hits(json!({"id": "row.*", "containsChild": {"text": "Item 1"}})), ["e1"]);
-    assert_eq!(hits(json!({"traits": "square"})), ["e6"]);
-    assert_eq!(hits(json!({"width": "81", "height": "30", "tolerance": "1"})), ["e3", "e5"]);
-    assert!(select(&json!("(?!x)y"), &all).is_err());
+    els[10].hint = Some("E-mail".into());
+    let all: Vec<usize> = (0..els.len()).collect();
+    let hits = |sel: Value| select(&sel, &els, &all).unwrap();
+    // the whole text, any case; a part needs .*; each text of a row by itself
+    assert_eq!(hits(json!("item 1")), [2]);
+    assert!(hits(json!("Item")).is_empty() && hits(json!("Item 1, iPhone, new")).is_empty());
+    assert_eq!(hits(json!("iPhone, new")), [3]);
+    // a line break is also a space; letters beyond ASCII in any case; no other quotes; a row out of view counts
+    assert_eq!(hits(json!("Item 2 of two")), [7]);
+    assert_eq!(hits(json!("\u{e4}.*")), [9]);
+    assert!(hits(json!("Don't Allow")).is_empty());
+    // an empty field by its placeholder
+    assert_eq!(hits(json!("E-mail")), [10]);
+    // a button and the text in it: the innermost
+    assert_eq!(hits(json!("Delete")), [5, 8]);
+    assert_eq!(hits(json!({"id": "row2"})), [6]);
+    assert_eq!(hits(json!({"id": "ROW\\.\\d"})), [1]);
+    assert_eq!(hits(json!({"text": "Delete", "index": 1})), [8]);
+    assert_eq!(hits(json!({"text": "Delete", "index": "-1"})), [8]);
+    assert_eq!(hits(json!({"text": "Delete", "below": "iPhone.*"})), [5, 8]);
+    assert_eq!(hits(json!({"text": "Delete", "childOf": {"id": "row.1"}})), [5]);
+    assert_eq!(hits(json!({"id": "row.1", "containsChild": "Item 1"})), [1]);
+    // (the text in the button matches, which is no child of the row)
+    assert!(hits(json!({"id": "row.1", "containsChild": "Delete"})).is_empty());
+    assert_eq!(hits(json!({"id": "the.table", "containsDescendants": ["Delete", "Item 1"]})), [0]);
+    assert!(hits(json!({"id": "row.1", "containsDescendants": ["Delete", "E-mail"]})).is_empty());
+    assert_eq!(hits(json!({"traits": "square"})), [9, 11]);
+    assert_eq!(hits(json!({"width": 81, "height": "30", "tolerance": 1})), [4, 8]);
+    assert!(select(&json!("(?!x)y"), &els, &all).is_err());
     // no regular expression: the text itself
-    assert!(Pattern::of("Total (").unwrap().is("total ("));
+    assert!(Pattern::of("Total (").unwrap().is("Total ("));
 }
 
 #[test]
@@ -167,7 +192,7 @@ fn a_flow_runs() {
     let first = vec![el("e1", "button", "Log in", "", [0.0, 0.0, 100.0, 40.0]), el("e2", "text", "Hi Ann", "", [0.0, 50.0, 100.0, 40.0])];
     let second = vec![el("e3", "text", "Welcome", "", [0.0, 0.0, 100.0, 40.0])];
     let (r, p) = play(
-        "appId: com.x\nenv:\n  HELLO: Hi ${WHO}\n---\n- launchApp:\n    clearState: true\n    arguments:\n      debug: true\n- assertVisible: ${HELLO}\n- runFlow:\n    when:\n      visible: Log in\n    commands:\n      - tapOn: Log in\n- assertVisible: Wel.*\n- runFlow:\n    when:\n      platform: android\n    commands:\n      - back\n- repeat:\n    times: 2\n    commands:\n      - scroll\n",
+        "appId: com.x\nenv:\n  HELLO: Hi ${WHO}\n---\n- launchApp:\n    clearState: true\n    arguments:\n      debug: true\n      who: Ann\n- assertVisible: ${HELLO}\n- runFlow:\n    when:\n      visible: Log in\n    commands:\n      - tapOn: Log in\n- assertVisible: Wel.*\n- runFlow:\n    when:\n      platform: android\n    commands:\n      - back\n- repeat:\n    times: 2\n    commands:\n      - scroll\n",
         vec![first, second],
     );
     assert!(r.ok, "{}", r.text());
@@ -175,8 +200,8 @@ fn a_flow_runs() {
     assert_eq!(p.cleared, 1);
     let tools: Vec<&str> = p.calls.iter().map(|c| c.split(' ').next().unwrap()).collect();
     assert_eq!(tools, ["sim_privacy", "app_terminate", "app_launch", "tap", "swipe", "swipe"]);
-    assert_eq!(p.calls[2], r#"app_launch {"args":["-debug","true"],"bundle_id":"com.x"}"#);
-    assert_eq!(p.calls[3], r#"tap {"target":"@e1"}"#);
+    assert_eq!(p.calls[2], r#"app_launch {"args":["debug","true","-who","Ann"],"bundle_id":"com.x"}"#);
+    assert_eq!(p.calls[3], r#"tap {"x":50.0,"y":20.0}"#);
     assert!(r.junit().contains("<skipped message=\"the platform is iOS, not android\" />"), "{}", r.junit());
 }
 
@@ -202,10 +227,10 @@ fn failures_optional_ones_and_hooks() {
 
 #[test]
 fn the_notification_question_is_answered() {
-    let mut ask = vec![el("e1", "text", "\u{201c}X\u{201d} Would Like to Send You Notifications", "", [0.0, 0.0, 300.0, 40.0]), el("e2", "button", "Don\u{2019}t Allow", "", [0.0, 50.0, 100.0, 40.0])];
-    ask.iter_mut().for_each(|e| e.layer = "system".into());
-    let home = vec![el("e3", "text", "Home", "", [0.0, 0.0, 100.0, 40.0])];
-    let (r, p) = play("appId: a\n---\n- launchApp:\n    permissions:\n      notifications: deny\n- assertVisible: Home\n", vec![ask, home]);
+    let of = |r: &str, role: &str, label: &str| El { r: r.into(), role: role.into(), label: Some(label.into()), layer: "system".into(), ..Default::default() };
+    let question = vec![of("e1", "text", "\u{201c}X\u{201d} Would Like to Send You Notifications"), of("e2", "button", "Don\u{2019}t Allow")];
+    let mut p = Fake { screens: vec![vec![], vec![el("e3", "text", "Home", "", [0.0, 0.0, 100.0, 40.0])]], question, ..Default::default() };
+    let r = run(&flow_of("appId: a\n---\n- launchApp:\n    permissions:\n      notifications: deny\n- assertVisible: Home\n").unwrap(), &BTreeMap::new(), &mut p);
     assert!(r.ok, "{}", r.text());
     assert_eq!(p.calls.last().unwrap(), r#"tap {"target":"@e2"}"#);
 }

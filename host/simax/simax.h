@@ -14,6 +14,8 @@ NSArray* simax_engine_elements(UIView* v);
 NSArray* simax_unity_elements(UIView* v);
 NSDictionary* simax_unity_type(NSDictionary* req);
 NSDictionary* simax_unity_activate(NSString* oid);
+// simax_tree.m
+NSArray* simax_test_tree(BOOL modal);
 // simax_events.m
 void simax_events_start(const char* dir, const char* udid);
 // simax_pixels.m, simax_lists.m

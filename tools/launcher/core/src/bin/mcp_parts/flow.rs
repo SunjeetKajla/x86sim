@@ -4,7 +4,7 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::collections::BTreeMap;
-use x86sim_core::{apps, ax, devctl, devlife, flow, instance, maestro, pool, saved, sim};
+use x86sim_core::{apps, ax, axtree, devctl, devlife, flow, instance, maestro, pool, saved, sim};
 
 /// A flow's phone: one device's MCP tools, and the boot steps its setup takes
 pub struct Phone(pub instance::Instance);
@@ -84,8 +84,8 @@ impl flow::Phone for Phone {
 }
 
 impl maestro::Phone for Phone {
-    fn snapshot(&mut self) -> Result<ax::Snapshot> {
-        ax::snapshot(&self.0, ax::SnapOpts::default())
+    fn tree(&mut self, modal: bool) -> Result<axtree::Tree> {
+        axtree::tree(&self.0, modal)
     }
 
     fn taps(&mut self, (x, y): (f64, f64), n: u32, delay: std::time::Duration) -> Result<()> {

@@ -282,6 +282,12 @@ x86sim --phone qa flow run .maestro --include-tags smoke --exclude-tags slow
   that match the whole text; an element is looked for for 17 s from the last action on, 7 s when `optional` or in a
   condition; `launchApp` stops the app and grants every permission unless told otherwise, and the app's question about
   notifications is answered to match; `clearState` installs the app anew; `back` and airplane mode do nothing on iOS.
+- **Selectors look at the tree XCUITest sees** (`core/src/axtree.rs`), which UIKit itself builds in the app: each text of
+  a row, the cell and the table around it, rows scrolled out of view, fields by their placeholder. It is not what
+  `x86sim snapshot` shows agents.
+- **Checked against Maestro 2.14** on Apple's simulator (iPhone 17 Pro, iOS 27.2): the same app and the same 286 questions
+  (selectors, taps, typing, permissions, launches, alerts and sheets, landscape, a web page), the same answers but for
+  `hideKeyboard` below.
 - **`${...}`**: a variable's name works by itself. Anything else, `evalScript` and `runScript` is JavaScript and runs in
   Node (`node` in PATH), with `output`, `maestro.copiedText`, `maestro.platform`, `http`, `json` and `console.log`.
   Variables come from `-e`, the `env` of a flow or command, and `MAESTRO_*` in the environment.
@@ -294,10 +300,10 @@ What differs from Maestro:
 | | x86Sim |
 |---|---|
 | AI commands (`assertWithAI`, `assertNoDefectsWithAI`, `extractTextWithAI`), web flows (`url`, `css`), `faker` | not available |
-| Regular expressions | no lookahead, lookbehind or `\p{...}` in a selector (an error); any-case matching of a pattern only for ASCII letters (plain text: all) |
-| `childOf`, `containsChild`, `containsDescendants` | the screen is a list of accessibility elements, not the view tree: an element is a child when its frame is inside the other's, and a container that is no accessibility element cannot be named |
-| A row's texts | one element here (`Model Name, iPhone 17 Pro`), one each in Maestro: a selector's text also matches such a part, when no element matches as a whole |
-| Which match comes first | an alert over the app before the app, the status bar last, elements a touch cannot reach after those it can |
+| Regular expressions | no lookahead, lookbehind or `\p{...}` in a selector (an error) |
+| The on-screen keyboard | hidden at first, because a hardware keyboard is connected, as in Apple's Simulator app: `hideKeyboard` has nothing to do. `x86sim keyboard hardware disconnect` brings it up as on the simulators Maestro starts |
+| Web pages | a paragraph is one text, as in XCUITest, when it holds only text and inline parts such as `<b>`; links, buttons and fields by their text or placeholder |
+| Apple TV, Apple Vision Pro | a tap goes to the element at the point through the focus engine or the gaze, not as a touch |
 | `takeScreenshot`, `startRecording` | written to the current folder |
 | `assertScreenshot` | `screen_compare`'s rule (a pixel differs by more than 8 of 255 in a channel); `thresholdPercentage` is the share of pixels that must match |
 | `flow shrink`, `flow record` | our own flow files only |

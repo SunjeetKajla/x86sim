@@ -24,6 +24,7 @@
 //                                magic_tap, custom (by name)
 // The tree's `pixels` (views drawing their own pixels: Metal, OpenGL, SpriteKit, SceneKit) come from simax_pixels.m.
 //   focus / control / setvalue   simax_actions.m
+//   xctree [modal]              the tree XCUITest sees (simax_tree.m)
 #include <TargetConditionals.h>
 #if TARGET_OS_WATCH
 // watchOS's headers mark UIKit unavailable (apps use SwiftUI / WatchKit), but UIKitCore runs every watch app
@@ -704,6 +705,8 @@ static NSString* const kDomWalker = @
 	"  let src = ''; try { src = el.hasAttribute('srcdoc') ? 'about:srcdoc' : (el.src || 'about:blank'); } catch (e) {}"
 	"  frames.push({ src, name: el.name || '', x: r.left + el.clientLeft + pl, y: r.top + el.clientTop + pt, w: Math.max(0, el.clientWidth - pl - pr),"
 	"    h: Math.max(0, el.clientHeight - pt - pb), shown: r.width >= 1 && r.height >= 1 && shown(el) }); };"
+	// a paragraph with inline parts (<b>, <span>) is one text to UIKit's tests: its whole text, "" for a part of it
+	"const wholes = new WeakMap(); const plain = el => [...el.children].every(c => role(c) === null && getComputedStyle(c).display === 'inline' && plain(c));"
 	"const walk = (root) => { const it = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT); let el = it.currentNode;"
 	"  while (el && out.length < 600) { let skip = false;"
 	"    if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') { frame(el); skip = true; }"
@@ -717,6 +720,8 @@ static NSString* const kDomWalker = @
 	"        if (rl) { const e = { role: rl, label: (label || '').replace(/\\s+/g, ' ').trim().slice(0, 300), x: r.left, y: r.top, w: r.width, h: r.height, key: key(el) };"
 	"          if (el.id) e.id = el.id; if ('value' in el && rl !== 'button' && el.value !== undefined && el.value !== '') e.value = String(el.value).slice(0, 300);"
 	"          if (el.disabled) e.enabled = false; if (el.checked) e.selected = true; if (document.activeElement === el) e.focused = true;"
+	"          if (rl === 'text') { if (wholes.has(el)) e.whole = ''; else if (el.childElementCount && plain(el)) {"
+	"            e.whole = el.innerText.replace(/\\s+/g, ' ').trim().slice(0, 300); for (const c of el.querySelectorAll('*')) wholes.set(c, 1); } }"
 	"          if (rl === 'link') e.href = el.href; out.push(e);"
 	"          if (r0 && LEAF.has(rl)) skip = true; }"
 	"      } }"
@@ -802,7 +807,7 @@ static NSArray* web_compose(WKWebView* v, NSArray* nodes, NSArray* results, BOOL
 			BOOL on = CGRectIntersectsRect(f, vis);
 			if (!on && !all) continue;
 			NSMutableDictionary* d = [NSMutableDictionary dictionary];
-			for (NSString* k in @[ @"role", @"label", @"value", @"id", @"enabled", @"selected", @"focused", @"href", @"key" ])
+			for (NSString* k in @[ @"role", @"label", @"value", @"id", @"enabled", @"selected", @"focused", @"href", @"key", @"whole" ])
 				if (it[k]) d[k] = it[k];
 			d[@"oid"] = [NSString stringWithFormat:@"%@#%@", hex(v), it[@"key"] ?: @(count)];
 			count++;
@@ -1977,6 +1982,14 @@ static void handle(NSDictionary* req, void (^reply)(NSDictionary*)) {
 		return;
 	}
 	if ([op isEqualToString:@"ax"]) { load_ax(); reply(@{ @"ax": @YES }); return; }
+	if ([op isEqualToString:@"xctree"]) {
+		NSMutableDictionary* d = info();
+		NSArray* t = simax_test_tree([req[@"modal"] boolValue]);
+		if (t) d[@"elements"] = t;
+		else d[@"error"] = @"this system's UIKit has no test tree";
+		reply(d);
+		return;
+	}
 	if ([op isEqualToString:@"type"]) { reply(type_text(req)); return; }
 	if ([op isEqualToString:@"action"]) { reply(perform_action(req)); return; }
 	if (simax_actions_handle(op, req, reply)) return;   // focus, control, setvalue (simax_actions.m)

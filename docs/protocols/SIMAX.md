@@ -85,6 +85,7 @@ says whether that screen is `UIScreen.mainScreen` and `display` gives its displa
 | `scroll` | `oid` | `ok` (a row of a table / collection view: its list scrolls it to the middle, clear of a pinned section header; else `accessibilityScrollToVisible`, else `scrollRectToVisible` in the nearest scroll view) |
 | `activate` | `oid`, `tap` | `ok` (`accessibilityActivate`); with `tap`, when that answers NO, a tap made in the process at the element's activation point (a UITouch with an IOHIDEvent digitizer event through `sendEvent:`): `tapped`, `at` |
 | `scrollby` | `dir` (up down left right), `amount` (part of the view) | scrolls the largest visible scroll view that scrolls that way: `ok`, `moved`, `view` |
+| `xctree` | `modal` | the tree XCUITest sees, for Maestro flows (`simax_tree.m`; host `axtree.rs`): `info`'s fields and `elements`, parents first, each with `parent` (its index, -1: none), `type` (XCUIElement.ElementType), `frame`, `label`, `value`, `hint` (a placeholder), `id`, `selected`, `enabled` (when not). UIKit's accessibility bundle builds it (`_accessibilityUserTestingSnapshotDescendantsWithAttributes:...`), as for XCTest. `modal`: a modal view hides what is behind it |
 | `probe` | | every scene (`state`) and window (hidden or not) of the process, for debugging |
 | `ax` | | loads the accessibility bundles |
 | `action` | `oid`, `name` (`increment`, `decrement`, `scroll` with `dir`, `escape`, `magic_tap`, `custom` with `custom`: the action's name) | `ok`, `by` (the class that took it), `value` (the element's value after it), `note` |
