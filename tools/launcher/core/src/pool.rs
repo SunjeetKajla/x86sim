@@ -689,7 +689,7 @@ fn measure(st: &State, lv: &BTreeMap<String, instance::Summary>) -> f64 {
 
 // ---- KSM ----
 
-/// `x86sim pool ksm --json`: the kernel's same-page merging, which simulator devices opt in to at boot
+/// `x86sim pool ksm --json`: the kernel's same-page merging, which devices opt in to at boot
 #[derive(Debug, Clone, Serialize, Default, schemars::JsonSchema)]
 pub struct Ksm {
     pub schema: crate::json::Schema<1>,
