@@ -587,6 +587,29 @@ fn content_type_for(f: &str) -> &'static str {
     }
 }
 
+/// What requests meet from now on ([`crate::replies`]), in rules of their own over the others (ids v1, v2, ...): a
+/// request that a mock answers keeps its answer, later. None: those rules are gone
+pub fn vary(inst: &Instance, replies: &[crate::replies::Reply]) -> Result<()> {
+    let mine = |r: &Value| r["id"].as_str().is_some_and(|i| i.starts_with('v'));
+    let others: Vec<Value> = mocks(inst).into_iter().filter(|r| !mine(r)).collect();
+    save_mocks(inst, &varied(&others, replies))
+}
+
+fn varied(others: &[Value], replies: &[crate::replies::Reply]) -> Vec<Value> {
+    let escaped = |s: &str| s.chars().flat_map(|c| (c.is_ascii_punctuation()).then_some('\\').into_iter().chain([c])).collect::<String>();
+    let rule = |(i, r): (usize, &crate::replies::Reply)| {
+        let answer = others.iter().find(|o| r.mock.is_some() && o["id"].as_str() == r.mock.as_deref());
+        let mut v = answer.cloned().unwrap_or_else(|| json!({}));
+        (v["id"], v["url"], v["method"]) = (json!(format!("v{}", i + 1)), json!(format!("re:^{}(\\?.*)?$", escaped(&r.url))), json!(r.method));
+        v["latency_ms"] = json!(r.delay_ms + v["latency_ms"].as_u64().unwrap_or(0));
+        if let Some(f) = r.fail {
+            v["fail"] = json!(f);
+        }
+        v
+    };
+    replies.iter().enumerate().filter(|(_, r)| r.delay_ms > 0 || r.fail.is_some()).map(rule).chain(others.iter().cloned()).collect()
+}
+
 /// Removes one rule (its id) or, with None, all of them; answers how many went
 pub fn remove_mock(inst: &Instance, id: Option<&str>) -> Result<usize> {
     let rules = mocks(inst);
@@ -620,6 +643,15 @@ pub fn mock_line(r: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn varied_replies_keep_a_mocks_answer() {
+        let mock = json!({"id": "m1", "url": "/charge", "status": 200, "body": "ok", "latency_ms": 50});
+        let r = |url: &str, mock: Option<&str>, delay_ms, fail| crate::replies::Reply { method: "POST".into(), url: url.into(), mock: mock.map(String::from), delay_ms, fail };
+        let v = varied(&[mock.clone()], &[r("http://h.x/charge", Some("m1"), 1500, None), r("http://h.x/log", None, 0, None), r("http://h.x/a", None, 0, Some("timeout"))]);
+        assert_eq!(v[0], json!({"id": "v1", "url": "re:^http\\:\\/\\/h\\.x\\/charge(\\?.*)?$", "method": "POST", "status": 200, "body": "ok", "latency_ms": 1550}));
+        assert_eq!((v[1]["id"].as_str(), v[1]["fail"].as_str(), &v[2], v.len()), (Some("v3"), Some("timeout"), &mock, 3));
+    }
 
     fn e(id: &str, method: &str, status: Option<u64>, url: &str) -> Entry {
         Entry {

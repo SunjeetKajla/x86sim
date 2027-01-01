@@ -995,6 +995,37 @@ How one disturbance went
 | `steps` | [integer] | optional | the steps it has to come after to make the difference |
 <!-- /fields -->
 
+### flow-replies
+
+<!-- fields flow-replies -->
+`flow-replies`
+
+`x86sim flow run F --vary-replies N --json`, MCP flow_run with `vary_replies`: the runs and how each ended
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `failure` | string | optional | how the plain run failed: then nothing else ran |
+| `flow` | string | always |  |
+| `ms` | integer | always |  |
+| `ok` | boolean | always | no run failed |
+| `phone` | string | always |  |
+| `runs` | [VariedRun] | always |  |
+| `schema` | 1 | always | the layout version of this JSON |
+| `seed` | integer | always | the same seed gives each run the same replies |
+
+`VariedRun`
+
+One run with its replies
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `again` | [integer, integer] | optional | made again this often, and as often with the same failure |
+| `failure` | string | optional |  |
+| `n` | integer | always |  |
+| `replies` | [string] | always | each request and what it met |
+| `status` | string | always | passed, failed (a rule was broken, the app crashed, or a step failed), or refused (a step failed while some replies did: an app may say so instead of going on) |
+<!-- /fields -->
+
 ### flow-suite
 
 <!-- fields flow-suite -->

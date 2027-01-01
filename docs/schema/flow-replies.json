@@ -1,0 +1,112 @@
+{
+  "$defs": {
+    "VariedRun": {
+      "description": "One run with its replies",
+      "properties": {
+        "again": {
+          "description": "made again this often, and as often with the same failure",
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          ],
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "failure": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "n": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "replies": {
+          "description": "each request and what it met",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "status": {
+          "description": "passed, failed (a rule was broken, the app crashed, or a step failed), or refused (a step failed while some\nreplies did: an app may say so instead of going on)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "n",
+        "status",
+        "replies"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim flow run F --vary-replies N --json`, MCP flow_run with `vary_replies`: the runs and how each ended",
+  "properties": {
+    "failure": {
+      "description": "how the plain run failed: then nothing else ran",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "flow": {
+      "type": "string"
+    },
+    "ms": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "ok": {
+      "description": "no run failed",
+      "type": "boolean"
+    },
+    "phone": {
+      "type": "string"
+    },
+    "runs": {
+      "items": {
+        "$ref": "#/$defs/VariedRun"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "seed": {
+      "description": "the same seed gives each run the same replies",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "flow",
+    "phone",
+    "ok",
+    "ms",
+    "seed",
+    "runs"
+  ],
+  "title": "Varied",
+  "type": "object"
+}

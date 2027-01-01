@@ -304,7 +304,7 @@ pub fn disturb<P: Phone + ?Sized>(kinds: &[Kind], phone: &mut P, run: &dyn Fn(Op
 
 /// How a run failed, in a line
 fn how(r: &Report) -> String {
-    r.failure.as_ref().map_or(String::new(), |f| format!("step {}: {}", f.step, f.error.lines().next().unwrap_or("")))
+    r.failure.as_ref().map_or(String::new(), |f| f.line())
 }
 
 impl Disturbance {
