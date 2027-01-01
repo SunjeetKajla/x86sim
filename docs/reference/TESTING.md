@@ -296,6 +296,7 @@ What differs from Maestro:
 | AI commands (`assertWithAI`, `assertNoDefectsWithAI`, `extractTextWithAI`), web flows (`url`, `css`), `faker` | not available |
 | Regular expressions | no lookahead, lookbehind or `\p{...}` in a selector (an error); any-case matching of a pattern only for ASCII letters (plain text: all) |
 | `childOf`, `containsChild`, `containsDescendants` | the screen is a list of accessibility elements, not the view tree: an element is a child when its frame is inside the other's, and a container that is no accessibility element cannot be named |
+| A row's texts | one element here (`Model Name, iPhone 17 Pro`), one each in Maestro: a selector's text also matches such a part, when no element matches as a whole |
 | Which match comes first | an alert over the app before the app, the status bar last, elements a touch cannot reach after those it can |
 | `takeScreenshot`, `startRecording` | written to the current folder |
 | `assertScreenshot` | `screen_compare`'s rule (a pixel differs by more than 8 of 255 in a channel); `thresholdPercentage` is the share of pixels that must match |

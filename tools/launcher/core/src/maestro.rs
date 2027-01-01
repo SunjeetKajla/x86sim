@@ -603,7 +603,14 @@ fn select<'a>(sel: &Value, all: &[&'a El]) -> Result<Vec<&'a El>> {
         match k.as_str() {
             "text" => {
                 let p = Pattern::of(&txt(v))?;
-                els.retain(|e| [&e.label, &e.value].into_iter().flatten().any(|t| p.is(t)));
+                let whole = |e: &&El| [&e.label, &e.value].into_iter().flatten().any(|t| p.is(t));
+                // a row's texts are one element here, "Model Name, iPhone 17 Pro", and one each in Maestro's tree
+                let part = |e: &&El| e.label.as_deref().is_some_and(|l| l.contains(", ") && l.split(", ").any(|t| p.is(t)));
+                if els.iter().any(whole) {
+                    els.retain(whole);
+                } else {
+                    els.retain(part);
+                }
             }
             "id" => {
                 let p = Pattern::of(&txt(v))?;

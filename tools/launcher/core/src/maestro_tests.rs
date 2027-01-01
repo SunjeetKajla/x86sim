@@ -112,6 +112,8 @@ fn selectors_match_as_maestros() {
     // the whole text, any case; a part needs .*
     assert_eq!(hits(json!("item 1")), ["e2"]);
     assert!(hits(json!("Item")).is_empty());
+    // a row's texts read as one: each by itself, when no element is that text
+    assert_eq!(hits(json!("new")), ["e1"]);
     // a row and the text in it: the innermost
     assert_eq!(hits(json!("Item.*")), ["e2", "e4"]);
     assert_eq!(hits(json!("Don't Allow")), ["e6"]);
