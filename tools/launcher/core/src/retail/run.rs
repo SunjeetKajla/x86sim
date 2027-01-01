@@ -260,6 +260,11 @@ fn start_gpu_host(state: &Path, sock: &Path, g: &crate::gpu::Gpu, root: &Path, f
     if fw.driver == super::Driver::Mac && g.kind == "integrated" && g.driver.starts_with("radv") && std::env::var_os("RADV_DEBUG").is_none() {
         cmd.env("RADV_DEBUG", "nodcc");
     }
+    // every GPU of these systems shares the CPU's memory, and so the device says on a GPU with its own too. Not a
+    // Mac's: its programs make Managed buffers, which are two copies on such a GPU (docs/reference/RETAIL.md "GPU")
+    if fw.driver != super::Driver::Mac {
+        cmd.env("X86SIM_GPU_ONE_MEMORY", "1");
+    }
     // a Vision Pro's one flat picture (iDroid's Gpu.java): linear ten-bit layers, textures shared between processes
     if fw.driver == super::Driver::Vision {
         cmd.envs([("IDROID_SHARED_TEXTURES", "1"), ("IDROID_VISION_MONO", "1")]);
