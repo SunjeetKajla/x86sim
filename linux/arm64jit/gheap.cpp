@@ -12,6 +12,7 @@
 // Speed 8: a scavenger thread (every 5 s) sorts each class's global free list and gives back (MADV_DONTNEED) the whole
 // pages that free blocks cover; those blocks move to a side list kept in host memory (their headers would re-touch
 // the pages), and refill hands them out after the free list. X86SIM_A64_GHEAP_SCAVENGE=0 turns it off.
+// It looks at any class with a page of free blocks: with 256 KB as the least, 90 processes of 40 classes kept 45 MB.
 // Speed 13: zero on free, as Apple's libmalloc does for small blocks. A free small block is all zero except its 16-byte
 // header (list link + free marker), which small_alloc clears, so every small allocation comes back zeroed (and calloc
 // needs no memset). Code relies on it: assetsd's LEOTokenizerCreate ARC-stores into a fresh sqlite3_malloc(8) and
@@ -183,7 +184,7 @@ void scavenge(int c) {
     Global &g = g_global[c];
     const u64 sz = g_class_size[c];
     std::lock_guard l(g.mu);
-    if (g.nfree * sz < (256u << 10) || g.nfree < g.scavenged_at + g.scavenged_at / 4) return;
+    if (g.nfree * sz < 4096 || g.nfree < g.scavenged_at + g.scavenged_at / 4) return;
     std::vector<u64> v; v.reserve(g.nfree);
     for (FreeBlock *b = g.free; b; b = b->next) v.push_back((u64)b);
     std::sort(v.begin(), v.end());
