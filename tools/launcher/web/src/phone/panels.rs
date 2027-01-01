@@ -55,13 +55,48 @@ fn RestartBanner() -> Element {
     }
 }
 
-/// A run of folds under a small label (its h2; the folds' headings are h3 under it)
+/// The panel's tabs: (the one kept in this browser, its name)
+const TABS: [(&str, &str); 3] = [("inspect", "Inspect"), ("device", "Device"), ("browser", "This browser")];
+const TAB_KEY: &str = "x86sim.panel";
+
+/// The folds by what they are about, one tab at a time (role tablist: one Tab stop, the arrow keys, Home and End move and
+/// show), the last one shown kept in this browser. `tabs`: the ones this viewer has
 #[component]
-fn Group(#[props(into)] title: String, children: Element) -> Element {
+fn Tabs(tabs: Vec<&'static str>, inspect: Element, device: Element, browser: Element) -> Element {
     use_context_provider(|| FoldLevel(3));
+    let mut cur = use_signal(|| api::window().local_storage().ok().flatten().and_then(|s| s.get_item(TAB_KEY).ok().flatten()).unwrap_or_default());
+    let mut els = use_signal(std::collections::HashMap::<&'static str, std::rc::Rc<MountedData>>::new);
+    let list: Vec<(&'static str, &'static str)> = TABS.into_iter().filter(|(k, _)| tabs.contains(k)).collect();
+    let on = list.iter().position(|(k, _)| *k == cur()).unwrap_or(0);
+    let keys: Vec<&'static str> = list.iter().map(|t| t.0).collect();
+    let mut show = move |k: &'static str| {
+        cur.set(k.to_string());
+        if let Some(s) = api::window().local_storage().ok().flatten() {
+            let _ = s.set_item(TAB_KEY, k);
+        }
+    };
+    let (key, title) = list[on];
     rsx! {
-        h2 { class: "px-4 pt-5 pb-1 text-xs font-medium muted", "{title}" }
-        {children}
+        div { role: "tablist", "aria-label": "Device panels", class: "sticky top-0 z-10 flex gap-5 border-b bg-white px-4 dark:bg-zinc-950",
+            onkeydown: move |e| {
+                let n = keys.len();
+                let to = match e.key() { Key::ArrowRight => (on + 1) % n, Key::ArrowLeft => (on + n - 1) % n, Key::Home => 0, Key::End => n - 1, _ => return };
+                e.prevent_default();
+                show(keys[to]);
+                focus(els.peek().get(keys[to]).cloned());
+            },
+            for (i, (k, l)) in list.iter().copied().enumerate() {
+                button { key: "{k}", id: "dv-tab-{k}", class: "tab", r#type: "button", role: "tab", "aria-selected": "{i == on}", "aria-controls": "dv-tabpanel", tabindex: if i == on { "0" } else { "-1" },
+                    onmounted: move |e| { els.write().insert(k, e.data()); },
+                    onclick: move |_| show(k),
+                    "{l}"
+                }
+            }
+        }
+        div { id: "dv-tabpanel", role: "tabpanel", "aria-labelledby": "dv-tab-{key}", class: "pt-2 pb-8",
+            h2 { class: "sr-only", "{title}" }
+            match key { "device" => device, "browser" => browser, _ => inspect }
+        }
     }
 }
 
@@ -95,28 +130,30 @@ pub fn SidePanels() -> Element {
         Overview {}
         if control && platform == "tvos" { Fold { id: "remote", title: "Siri Remote", default_open: true, Remote {} } }
         if control && platform == "ios" && two { Fold { id: "hinge", title: "Hinge", default_open: true, HingePanel {} } }
-        Group { title: "Inspect",
-            if control { Logs {} }
-            if control && platform == "ios" && has("network") { Network {} }
-            if has("ax") { Fold { id: "ax", title: "Accessibility", AxPanel {} } }
-            if control && platform != "watchos" && has("web_inspector") { Fold { id: "web", title: "Web Inspector", WebPanel {} } }
-            Fold { id: "perf", title: "Performance", Perf {} }
-        }
-        if control {
-            Group { title: "Device",
-                if platform == "ios" && has("switches") { Features {} }
-                Gpu {}
-                if has("simulate") { Simulate {} }
-                if (platform == "ios" || platform == "watchos") && has("settings") { Location {} }
-                crate::pages::limits::DeviceLimits {}
-                if owner { Advanced { phone: phone.clone() } }
-                if !link_one && phone.as_ref().is_some_and(|p| p.pairable) { PairFold { phone: phone.clone().unwrap_or_default() } }
-            }
-        }
-        Group { title: "This browser",
-            if owner { ShareFold {} }
-            Fold { id: "av", title: "Sound and stream", SoundStream {} }
-            if control { Fold { id: "keys", title: "Keyboard and mouse", Keys { platform: platform.clone(), mouse: hl["mouse"] == true } } }
+        Tabs { tabs: if control { vec!["inspect", "device", "browser"] } else { vec!["inspect", "browser"] },
+            inspect: rsx! {
+                if control { Logs {} }
+                if control && platform == "ios" && has("network") { Network {} }
+                if has("ax") { Fold { id: "ax", title: "Accessibility", AxPanel {} } }
+                if control && platform != "watchos" && has("web_inspector") { Fold { id: "web", title: "Web Inspector", WebPanel {} } }
+                Fold { id: "perf", title: "Performance", Perf {} }
+            },
+            device: rsx! {
+                if control {
+                    if platform == "ios" && has("switches") { Features {} }
+                    Gpu {}
+                    if has("simulate") { Simulate {} }
+                    if (platform == "ios" || platform == "watchos") && has("settings") { Location {} }
+                    crate::pages::limits::DeviceLimits {}
+                    if owner { Advanced { phone: phone.clone() } }
+                    if !link_one && phone.as_ref().is_some_and(|p| p.pairable) { PairFold { phone: phone.clone().unwrap_or_default() } }
+                }
+            },
+            browser: rsx! {
+                if owner { ShareFold {} }
+                Fold { id: "av", title: "Sound and stream", SoundStream {} }
+                if control { Fold { id: "keys", title: "Keyboard and mouse", Keys { platform: platform.clone(), mouse: hl["mouse"] == true } } }
+            },
         }
     }
 }
@@ -133,11 +170,19 @@ fn Overview() -> Element {
     let gline = g.as_ref().map(|g| format!("{}{}{}", fmt::mem(g["memory_mb"].as_f64().unwrap_or(0.0)), g["short"].as_str().map(|s| format!(" · {s}")).unwrap_or_default(), if g["users"].as_u64().unwrap_or(1) > 1 { format!(" · {} devices", g["users"]) } else { String::new() })).unwrap_or_default();
     let gtip = g.as_ref().map(|g| format!("{}mtlvk runs every Metal call on Vulkan. It is not in this device's memory.", g["name"].as_str().map(|n| format!("{n}{}\n", g["driver"].as_str().map(|d| format!(" · {d}")).unwrap_or_default())).unwrap_or_default())).unwrap_or_default();
     rsx! {
-        div { class: "flex flex-col gap-2 border-b p-4",
+        div { class: "flex flex-col gap-4 px-4 pt-3 pb-4",
+            // the three that say how it is doing, large; what it is, in lines under them
+            if on {
+                dl { class: "grid grid-cols-3 gap-3",
+                    for (k, v) in [("Memory", mem), ("CPU", cpu), ("Up for", up)] {
+                        div { key: "{k}", class: "flex flex-col-reverse",
+                            dt { class: "text-xs muted", "{k}" }
+                            dd { class: "text-lg font-semibold tracking-tight tabular-nums", "{v}" }
+                        }
+                    }
+                }
+            }
             Facts {
-                if on { KV { k: "Memory", v: mem, class: "tabular-nums" } }
-                if on { KV { k: "CPU", v: cpu, class: "tabular-nums" } }
-                if on { KV { k: "Up for", v: up } }
                 if g.is_some() { KV { k: "GPU helper", v: gline, tip: gtip, class: "tabular-nums" } }
                 if let Some(s) = d["screen"].as_array() { KV { k: "Screen", v: format!("{} × {} pixels", s.first().cloned().unwrap_or_default(), s.get(1).cloned().unwrap_or_default()) } }
                 if on && d["processes"].is_number() { KV { k: "Processes", v: d["processes"].to_string() } }

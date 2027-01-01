@@ -42,7 +42,7 @@ pub fn Pretranslate() -> Element {
     let pstate = p["state"].as_str().unwrap_or("").to_string();
     let (done, ptotal) = (p["chunks_done"].as_u64().unwrap_or(0), p["chunks_total"].as_u64().unwrap_or(0));
     let (head, line, tone) = if building {
-        ("Pre-translating", if ptotal > 0 { format!("{done} of {ptotal} parts done") } else { "Getting ready…".into() }, "text-blue-600 dark:text-blue-500")
+        ("Pre-translating", if ptotal > 0 { String::new() } else { "Getting ready…".into() }, "text-blue-600 dark:text-blue-500")
     } else if mismatch.is_some() {
         ("Translator outdated", "Not in use".into(), "text-red-600 dark:text-red-500")
     } else if s.is_some() && total == 0 {
@@ -111,7 +111,7 @@ pub fn Pretranslate() -> Element {
     rsx! {
         Page {
             PageHeader { title: "Pre-translate" }
-            div { class: "mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2",
+            div { class: "mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2",
                 FormField { label: "Version", tip: "Version to pre-translate", for_id: "aot-ver",
                     Pick { id: "aot-ver", items: vitems, value: root.clone(), disabled: building, label: "Version", class: "w-full", onchange: move |r| post("select", json!({"root": r})) }
                 }
@@ -119,11 +119,12 @@ pub fn Pretranslate() -> Element {
                     Pick { id: "aot-from", items: ditems, value: device.clone(), class: "w-full", onchange: move |d| post("select", json!({"root": r2.clone(), "device": d})) }
                 }
             }
-            section { class: "card mb-3 p-4", "aria-labelledby": "aot-head", "aria-busy": "{building}",
-                div { class: "flex flex-wrap items-center gap-3",
-                    Icon { name: "zap", class: "size-4 shrink-0 {tone}" }
-                    div { class: "min-w-0 flex-1", role: "status",
-                        h2 { id: "aot-head", class: "text-sm font-semibold", "{head}" }
+            section { class: "card mb-3 p-5", "aria-labelledby": "aot-head", "aria-busy": "{building}",
+                div { class: "flex flex-wrap items-center gap-x-2 gap-y-3",
+                    Icon { name: "zap", class: "me-1 size-4 shrink-0 {tone}" }
+                    // (its own line before it squeezes: the buttons go under it)
+                    div { class: "min-w-0 flex-[1_1_14rem]", role: "status",
+                        h2 { id: "aot-head", class: "text-base font-semibold", "{head}" }
                         if let Some(m) = mismatch.clone() {
                             Tip { text: m, class: "text-xs text-zinc-600 dark:text-zinc-400", "{line}" }
                         } else if !line.is_empty() { div { class: "text-xs text-zinc-600 dark:text-zinc-400", "{line}" } }
@@ -155,7 +156,7 @@ pub fn Pretranslate() -> Element {
                 } else if building || resumable {
                     div { class: "mt-4 flex flex-col gap-2",
                         div { class: "flex items-baseline gap-3",
-                            span { class: "text-lg font-semibold tabular-nums", "{(frac * 100.0).round()}%" }
+                            span { class: "text-3xl font-semibold tracking-tight tabular-nums", "{(frac * 100.0).round()}%" }
                             span { class: "flex-1 text-xs text-zinc-600 dark:text-zinc-400", match pstate.as_str() { "planning" => "Looking at what changed…".to_string(), "assembling" => "Putting it together…".to_string(), _ => format!("{done} of {ptotal} parts") } }
                             Tip { text: if building { String::new() } else { pmsg.clone() },
                                 span { class: "text-xs text-zinc-600 dark:text-zinc-400",
@@ -172,7 +173,7 @@ pub fn Pretranslate() -> Element {
             }
             if let Some(e) = st["error"].as_str() { div { class: "mb-6", Notice { tone: "error", text: e.to_string(), mono: true } } }
             else if total > 0 {
-                Tip { text: if n("dropped") > 0 { format!("{} more parts get ready on first use", n("dropped")) } else { String::new() }, class: "mb-6 block text-xs text-zinc-600 dark:text-zinc-400", "{fmt::mem(s.as_ref().and_then(|s| s[\"translated_mb\"].as_f64()).unwrap_or(0.0))} translated" }
+                Tip { text: if n("dropped") > 0 { format!("{} more parts get ready on first use", n("dropped")) } else { String::new() }, class: "mb-10 block text-xs text-zinc-600 dark:text-zinc-400", "{fmt::mem(s.as_ref().and_then(|s| s[\"translated_mb\"].as_f64()).unwrap_or(0.0))} translated" }
             }
             Section { title: "Options",
                 FormRow { label: "How much", tip: "Common and More follow what devices use; Everything covers it all",
@@ -192,9 +193,9 @@ pub fn Pretranslate() -> Element {
             if total > 0 && s.as_ref().is_some_and(|s| s["chunks"].is_array()) {
                 Section { title: "Parts",
                     actions: rsx! {
-                        div { class: "flex flex-wrap items-center gap-3",
+                        div { class: "flex max-w-full flex-wrap items-center gap-3",
                             span { class: "flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400", label { r#for: "aot-attn", "Only what needs work" } Switch { id: "aot-attn", checked: attention(), onchange: move |b| attention.set(b) } }
-                            div { class: "relative w-52", role: "search",
+                            div { class: "relative w-52 max-w-full", role: "search",
                                 Icon { name: "search", class: "pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-zinc-600 dark:text-zinc-400" }
                                 input { class: "input sm ps-7", r#type: "search", "aria-label": "Search parts", autocomplete: "off", spellcheck: "false", placeholder: "Search…", value: "{q}", oninput: move |e| q.set(e.value()) }
                             }
@@ -205,10 +206,11 @@ pub fn Pretranslate() -> Element {
                             if attention() && q().is_empty() { Icon { name: "circle-check", class: "size-4 text-green-600 dark:text-green-500" } "Everything is ready" } else { "Nothing matches" }
                         }
                     } else {
-                        div { class: "max-h-[60vh] overflow-y-auto", tabindex: "0", role: "region", "aria-label": "Parts",
+                        // (positioned: its sr-only text scrolls with it instead of widening the page)
+                        div { class: "relative max-h-[60vh] overflow-y-auto rounded-xl", tabindex: "0", role: "region", "aria-label": "Parts",
                             table { class: "w-full text-xs",
                                 caption { class: "sr-only", "Parts of the pre-translated image" }
-                                thead { class: "sticky top-0 bg-white text-zinc-600 dark:bg-zinc-900 dark:text-zinc-400", tr { th { scope: "col", class: "px-4 py-2 text-left font-medium", "Status" } th { scope: "col", class: "py-2 text-left font-medium", "Name" } th { scope: "col", class: "py-2 pe-4 text-right font-medium", "Size" } th { scope: "col", class: "hidden py-2 text-left font-medium sm:table-cell", "Note" } } }
+                                thead { class: "sticky top-0 bg-zinc-100 text-zinc-600 dark:bg-zinc-900 dark:text-zinc-400", tr { th { scope: "col", class: "px-4 py-2 text-left font-medium", "Status" } th { scope: "col", class: "py-2 text-left font-medium", "Name" } th { scope: "col", class: "py-2 pe-4 text-right font-medium", "Size" } th { scope: "col", class: "hidden py-2 text-left font-medium sm:table-cell", "Note" } } }
                                 tbody {
                                     for c in chunks.into_iter().take(400) {
                                         {

@@ -478,7 +478,17 @@ if (!only || only.some((p) => p.startsWith("device"))) {
   ok(t0.some((n) => n.role === "status" && /f-iphone screen: Off/.test(n.name || "")) || (await ev("[...document.querySelectorAll('[role=status]')].some(s => /f-iphone screen: Off/.test(s.textContent))")), "device: a status region says the screen's state (4.1.3)");
   ok(t0.some((n) => n.role === "button" && n.name === "Start f-iphone"), "device: Start over the off screen");
   ok(t0.some((n) => n.role === "heading" && n.level === 1 && n.name === "f-iphone"), "device: its name is the page's h1");
-  ok(["Inspect", "Device", "This browser"].every((g) => t0.some((n) => n.role === "heading" && n.level === 2 && n.name === g)) && t0.some((n) => n.role === "heading" && n.level === 3 && /Logs/.test(n.name)), "device: the folds in three groups (h2), each fold an h3");
+  ok(["Inspect", "Device", "This browser"].every((g) => t0.some((n) => n.role === "tab" && n.name === g)) && t0.some((n) => n.role === "heading" && n.level === 2 && n.name === "Inspect") && t0.some((n) => n.role === "heading" && n.level === 3 && /Logs/.test(n.name)), "device: the folds in three tabs, the one shown an h2, each fold an h3");
+  // the tabs: one Tab stop, the arrow keys show the next one, kept in this browser
+  const tab = () => ev("(() => { const t = [...document.querySelectorAll('[role=tab]')], s = t.filter(x => x.getAttribute('aria-selected') === 'true'); return JSON.stringify([s.map(x => x.textContent), t.filter(x => x.tabIndex === 0).length, document.activeElement.textContent, document.querySelector('[role=tabpanel] h2').textContent, !!document.querySelector('[role=tabpanel] [data-fold=limits]')]); })()");
+  await ev("document.querySelector('[role=tab][aria-selected=true]').focus()");
+  for (const type of ["keyDown", "keyUp"]) await cdp("Input.dispatchKeyEvent", { type, key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
+  await sleep(250);
+  ok((await tab()) === '[["Device"],1,"Device","Device",true]', "device: Right shows the next tab and focuses it", await tab());
+  await checkState("device-tab-device", { title: "f-iphone", tab: false });
+  for (const type of ["keyDown", "keyUp"]) await cdp("Input.dispatchKeyEvent", { type, key: "Home", code: "Home", windowsVirtualKeyCode: 36 });
+  await sleep(250);
+  ok((await tab()) === '[["Inspect"],1,"Inspect","Inspect",false]', "…Home the first", await tab());
   // the toolbar: one Tab stop, arrow keys between its tools
   ok(await ev(`(() => { const b = [...document.querySelectorAll('[role=toolbar][aria-label="Device tools"]')].find(b => b.getClientRects().length); return b && [...b.querySelectorAll('button, a[href]')].filter(x => x.tabIndex === 0).length === 1; })()`), "device: the tools are one toolbar with one Tab stop");
   await ev(`[...document.querySelectorAll('[role=toolbar][aria-label="Device tools"]')].find(b => b.getClientRects().length).querySelector('[tabindex="0"]').focus()`);

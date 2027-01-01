@@ -82,7 +82,7 @@ pub fn Develop() -> Element {
                         let fix = p["fix"].as_str().unwrap_or("").to_string();
                         let name = p["title"].as_str().unwrap_or("").to_string();
                         let line = terse(&detail);
-                        let (word, tone) = match state.as_str() { "ok" => ("Ready", "success"), "warn" => ("Optional", "warning"), "stale" => ("Update", "warning"), _ => ("Needed", "error") };
+                        let (word, tone) = match state.as_str() { "ok" => ("Ready", "quiet"), "warn" => ("Optional", "warning"), "stale" => ("Update", "warning"), _ => ("Needed", "error") };
                         let btn_cls = if state == "warn" { "btn outline sm" } else { "btn sm" };
                         let action: Element = if busy { rsx! {} } else {
                             let (i2, s2) = (id.clone(), state.clone());

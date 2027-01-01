@@ -64,14 +64,14 @@ pub fn LimitsBadge() -> Element {
     let data = use_poll::<Value>(|| Some("/api/limits".into()), 10_000);
     let Some(v) = data.get() else { return rsx! {} };
     let (text, tip) = summary(&v["status"]);
-    let tone = if v["status"]["can_boot"] == false { "warning" } else { "secondary" };
+    let tone = if v["status"]["can_boot"] == false { "warning" } else { "quiet" };
     let owner = v["owner"] == true;
     rsx! {
-        Tip { text: tip, side: "bottom",
+        Tip { text: tip, side: "bottom", class: "inline-flex max-sm:order-last max-sm:basis-full",
             if owner {
-                Link { class: "badge {tone} tabular-nums hover:underline", to: crate::Route::Settings {}, Icon { name: "gauge", class: "size-3.5" } "{text}" span { class: "sr-only", " · Limits" } }
+                Link { class: "badge {tone} text-sm tabular-nums hover:underline", to: crate::Route::Settings {}, Icon { name: "gauge", class: "size-3.5" } "{text}" span { class: "sr-only", " · Limits" } }
             } else {
-                span { class: "badge {tone} tabular-nums", Icon { name: "gauge", class: "size-3.5" } "{text}" }
+                span { class: "badge {tone} text-sm tabular-nums", Icon { name: "gauge", class: "size-3.5" } "{text}" }
             }
         }
     }
@@ -197,7 +197,7 @@ pub fn LimitsSection() -> Element {
     rsx! {
         Section { title: "Limits",
             actions: rsx! {
-                Tip { text: tip, span { class: "badge secondary tabular-nums", Icon { name: "gauge", class: "size-3.5" } "{text}" } }
+                Tip { text: tip, span { class: "block text-xs leading-5 text-balance muted tabular-nums", "{text}" } }
             },
             form { class: "divide-y", "aria-label": "Resource limits", novalidate: true, onsubmit: save,
                 div { class: "p-4",

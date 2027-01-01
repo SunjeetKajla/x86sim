@@ -403,6 +403,41 @@ pub fn Dot(#[props(into)] state: String, #[props(default)] class: String) -> Ele
     rsx! { span { class: "inline-block size-2 shrink-0 rounded-full {c} {class}", "aria-hidden": "true" } }
 }
 
+/// A device's outline in its own proportions (the device list's screen), its corners a little rounder than to scale so
+/// they still show at this size; filled while it is on.
+/// The eye's only: its name, model and state are text beside it. `small`: a row of a device that is off, a header.
+#[component]
+pub fn Shape(p: crate::api::Phone, #[props(default)] small: bool) -> Element {
+    let kind = p.kind();
+    // the long side in px: an iPad is taller than an iPhone, a watch the smallest
+    let long = match kind { "ipad" => 46.0, "watch" => 28.0, "tv" => 46.0, "vision" => 44.0, _ => 44.0 } * if small { 0.6 } else { 1.0 };
+    let (sw, sh) = match (kind, p.screen.as_slice()) {
+        ("vision", _) => (44.0, 24.0),
+        (_, [w, h, ..]) if *w > 0.0 && *h > 0.0 => (*w, *h),
+        ("ipad", _) => (3.0, 4.0),
+        ("watch", _) => (5.0, 6.0),
+        ("tv", _) => (16.0, 9.0),
+        _ => (9.0, 19.5),
+    };
+    let k = long / sw.max(sh);
+    let (w, h) = (sw * k, sh * k);
+    let r = match kind { "vision" => h * 0.48, "tv" => 2.0, "watch" => w * 0.3, "ipad" => 4.0, _ => (p.corner.unwrap_or(0.12) * w * 1.7).max(if small { 2.5 } else { 4.0 }) };
+    let on = p.live();
+    let fill = if p.state == "starting" { "bg-zinc-300 motion-safe:animate-pulse dark:bg-zinc-600" } else if on { "bg-zinc-900 dark:bg-zinc-100" } else { "" };
+    let line = if on { "border-zinc-900 dark:border-zinc-100" } else { "border-zinc-400 dark:border-zinc-500" };
+    let cell = if small { "w-7" } else { "w-12" };
+    rsx! {
+        span { class: "flex shrink-0 items-center justify-center {cell}", "aria-hidden": "true", "data-shape": "{kind}",
+            span { class: "relative block border-[1.5px] {line} {fill}", width: "{w:.1}px", height: "{h:.1}px", border_radius: "{r:.1}px",
+                // the crown says watch where the size alone would not
+                if kind == "watch" { span { class: "absolute top-1/4 -right-[3.5px] h-1/4 w-0.5 rounded-full border-e-2 {line}" } }
+                // an iPhone that is on: its camera's place at the top of the screen
+                if kind == "iphone" && on && !small { span { class: "absolute top-[3px] left-1/2 h-[2.5px] w-[7px] -translate-x-1/2 rounded-full bg-zinc-100 dark:bg-zinc-900" } }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn DeviceState(#[props(into)] state: String, #[props(default)] class: String) -> Element {
     let l = crate::fmt::state_label(&state);
@@ -411,7 +446,7 @@ pub fn DeviceState(#[props(into)] state: String, #[props(default)] class: String
 
 #[component]
 pub fn Badge(#[props(into)] tone: String, #[props(default, into)] tip: String, children: Element) -> Element {
-    rsx! { Tip { text: tip, span { class: "badge {tone}", {children} } } }
+    rsx! { Tip { text: tip, class: "inline-flex", span { class: "badge {tone}", {children} } } }
 }
 
 /// Waiting: a spinner and what for (announced)
@@ -536,29 +571,34 @@ pub fn Skeleton(#[props(default = 3)] rows: usize) -> Element {
     rsx! {
         div { class: "card divide-y", "aria-busy": "true",
             SrOnly { text: "Loading…", live: true }
-            for i in 0..rows { div { key: "{i}", class: "h-11 bg-zinc-50 motion-safe:animate-pulse dark:bg-zinc-800/40" } }
+            for i in 0..rows { div { key: "{i}", class: "h-14 motion-safe:animate-pulse" } }
         }
     }
 }
 
 // ---- layout ----
 
-/// A page's frame: left-aligned (every page's title at the same place), forms narrower than lists
+/// A page's frame: left-aligned (every page's title at the same place), lists wider than the rest
 #[component]
 pub fn Page(#[props(default)] wide: bool, children: Element) -> Element {
-    let w = if wide { "max-w-7xl" } else { "max-w-3xl" };
-    rsx! { div { class: "w-full {w} px-4 py-6 sm:px-6", {children} } }
+    let w = if wide { "max-w-7xl" } else { "max-w-5xl" };
+    rsx! { div { class: "w-full {w} px-4 pt-6 pb-16 sm:px-8 sm:pt-8", {children} } }
 }
+
+/// A section's two columns (Section, Setup's steps), and the one its title and actions are in
+pub const SECTION: &str = "mb-8 grid grid-cols-1 gap-x-8 gap-y-2.5 lg:mb-10 lg:grid-cols-[13rem_minmax(0,1fr)]";
+pub const SECTION_HEAD: &str = "flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 empty:hidden lg:flex-col lg:flex-nowrap lg:items-start lg:justify-start lg:gap-y-3 lg:pt-3 lg:empty:block";
 
 /// A page's title (its h1; it takes the focus when the page was moved to) and its actions
 #[component]
 pub fn PageHeader(#[props(into)] title: String, #[props(default, into)] sub: String, children: Element) -> Element {
     rsx! {
-        div { class: "mb-5 flex min-h-8 flex-wrap items-center gap-3",
+        div { class: "mb-6 flex min-h-8 flex-wrap items-center gap-x-4 gap-y-2",
             PageTitle { title: title.clone() }
             if !sub.is_empty() { span { class: "text-sm tabular-nums text-zinc-600 dark:text-zinc-400", "{sub}" } }
             div { class: "grow" }
-            div { class: "flex flex-wrap items-center gap-2", {children} }
+            // (on a phone's width each of them finds its own place: the button beside the title, a fact on the next line)
+            div { class: "flex flex-wrap items-center gap-x-4 gap-y-2 max-sm:contents", {children} }
         }
     }
 }
@@ -567,7 +607,7 @@ pub fn PageHeader(#[props(into)] title: String, #[props(default, into)] sub: Str
 #[component]
 pub fn PageTitle(#[props(into)] title: String, #[props(default)] class: String) -> Element {
     let moves = crate::hub().moves;
-    let cls = if class.is_empty() { "text-xl font-semibold tracking-tight".to_string() } else { class };
+    let cls = if class.is_empty() { "text-2xl font-semibold tracking-tight".to_string() } else { class };
     rsx! {
         h1 { class: "{cls} outline-none", tabindex: "-1",
             onmounted: move |e| async move {
@@ -580,18 +620,16 @@ pub fn PageTitle(#[props(into)] title: String, #[props(default)] class: String) 
     }
 }
 
-/// A titled group of rows in one card (a list: Row and DeviceRow are its items)
+/// A titled group of rows: from lg up its title (and its actions under it) in a column of its own beside the rows, so a
+/// page's titles read down the left edge; above them on a narrower page. A list: Row and DeviceRow are its items
 #[component]
 pub fn Section(#[props(default, into)] title: String, actions: Option<Element>, #[props(default)] list: bool, children: Element) -> Element {
     let hid = use_id("sec");
     rsx! {
-        section { class: "mb-7", "aria-labelledby": if title.is_empty() { None } else { Some(hid.clone()) },
-            if !title.is_empty() || actions.is_some() {
-                div { class: "mb-2 flex min-h-8 flex-wrap items-center gap-2",
-                    if !title.is_empty() { h2 { id: "{hid}", class: "text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-100", "{title}" } }
-                    div { class: "grow" }
-                    {actions}
-                }
+        section { class: SECTION, "aria-labelledby": if title.is_empty() { None } else { Some(hid.clone()) },
+            div { class: SECTION_HEAD,
+                if !title.is_empty() { h2 { id: "{hid}", class: "text-sm font-semibold lg:text-base", "{title}" } }
+                {actions}
             }
             if list { ul { class: "card divide-y", role: "list", {children} } } else { div { class: "card divide-y", {children} } }
         }
@@ -621,7 +659,8 @@ pub fn Row(
             }
             if let Some(t) = trailing { div { class: "flex shrink-0 flex-wrap items-center justify-end gap-2", {t} } }
         }
-        if let Some(b) = below { div { class: if icon.is_empty() { "mt-2" } else { "mt-2 sm:ps-7" }, {b} } }
+        // (empty: a caller's branch with nothing to say takes no room)
+        if let Some(b) = below { div { class: if icon.is_empty() { "mt-2 empty:hidden" } else { "mt-2 empty:hidden sm:ps-7" }, {b} } }
     };
     if item {
         rsx! { li { class: "min-h-12 px-4 py-2.5", {body} } }
@@ -658,11 +697,11 @@ pub fn FormField(#[props(into)] label: String, #[props(default, into)] tip: Stri
     }
 }
 
-/// A tinted bottom bar inside a `.card` for form submit / reset actions
+/// The last row of a `.card`: form submit / reset actions
 #[component]
 pub fn CardFooter(leading: Option<Element>, children: Element) -> Element {
     rsx! {
-        div { class: "flex flex-wrap items-center gap-2 rounded-b-xl bg-zinc-50/80 px-4 py-3 dark:bg-zinc-950/40",
+        div { class: "flex flex-wrap items-center gap-2 px-4 py-3",
             if let Some(l) = leading { div { class: "flex min-w-0 flex-1 flex-wrap items-center gap-2", {l} } } else { div { class: "grow" } }
             div { class: "flex flex-wrap items-center justify-end gap-2", {children} }
         }
@@ -952,7 +991,7 @@ pub fn Fold(
     });
     let chev = if open() { "rotate-90" } else { "" };
     let trigger = rsx! {
-        CollapsibleTrigger { class: "fold-trigger flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800/60",
+        CollapsibleTrigger { class: "fold-trigger flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-2.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800/60",
             "aria-label": if label.is_empty() { None } else { Some(label.clone()) },
             Icon { name: "chevron-right", class: "size-4 text-zinc-600 motion-safe:transition-transform dark:text-zinc-400 {chev}" }
             span { class: "shrink-0", "{title}" }
@@ -962,10 +1001,10 @@ pub fn Fold(
         }
     };
     rsx! {
-        Collapsible { class: "fold border-b", "data-fold": id, open: Some(open()),
+        Collapsible { class: "fold px-2", "data-fold": id, open: Some(open()),
             on_open_change: move |v: bool| { open.set(v); folds_set(id, v); if let Some(f) = onopen { f.call(v) } },
             if level == 3 { h3 { class: "text-sm font-medium", {trigger} } } else { h2 { class: "text-sm font-medium", {trigger} } }
-            if open() { CollapsibleContent { class: "flex flex-col gap-3 px-4 pt-1 pb-4", {children} } }
+            if open() { CollapsibleContent { class: "flex flex-col gap-3 px-2 pt-1 pb-5", {children} } }
         }
     }
 }

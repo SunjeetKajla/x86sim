@@ -129,7 +129,7 @@ pub fn PoolGroups(list: Vec<Value>, visible: std::collections::HashSet<String>, 
                                 let id2 = id.clone();
                                 let phone = m["phone"].as_str().unwrap_or("").to_string();
                                 rsx! {
-                                    li { key: "{id}", class: "flex min-h-11 flex-wrap items-center gap-3 px-4 py-1.5 text-sm hover:bg-zinc-50 dark:hover:bg-zinc-800/40",
+                                    li { key: "{id}", class: "flex min-h-12 flex-wrap items-center gap-3 px-4 py-1.5 text-sm first:rounded-t-xl last:rounded-b-xl hover:bg-zinc-200/50 dark:hover:bg-zinc-800/60",
                                         Dot { state: st }
                                         Link { class: "min-w-0 flex-1 truncate font-medium hover:underline", to: crate::Route::phone(&id), "{phone}" }
                                         if let Some(w) = m["watch"]["phone"].as_str() { span { class: "inline-flex items-center gap-1 text-xs text-zinc-600 dark:text-zinc-400", Icon { name: "watch", class: "size-3.5" } span { class: "sr-only", "Watch " } "{w}" } }
@@ -172,20 +172,20 @@ pub fn PoolGroups(list: Vec<Value>, visible: std::collections::HashSet<String>, 
     }
 }
 
-/// A titled group of rows (a pool, Standalone, Offline): a section headed like every other page's (h2, its count
-/// beside it), its rows a list
+/// A titled group of rows (a pool, Standalone, Offline): h2, its count beside it, its rows a list. `quiet`: on the page
+/// itself instead of a tone of its own (the devices that are off)
 #[component]
-pub fn Group(#[props(into)] title: String, #[props(default)] count: usize, actions: Option<Element>, children: Element) -> Element {
+pub fn Group(#[props(into)] title: String, #[props(default)] count: usize, #[props(default)] quiet: bool, actions: Option<Element>, children: Element) -> Element {
     let hid = use_id("grp");
     rsx! {
-        section { class: "mb-6", "data-pool-group": "{title}", "aria-labelledby": "{hid}",
+        section { class: "mb-8", "data-pool-group": "{title}", "aria-labelledby": "{hid}",
             div { class: "mb-2 flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1",
                 h2 { id: "{hid}", class: "text-sm font-semibold", "{title}" }
                 span { class: "text-xs tabular-nums text-zinc-600 dark:text-zinc-400", "aria-hidden": "true", "{count}" }
                 div { class: "grow" }
                 {actions}
             }
-            ul { class: "card divide-y", role: "list", {children} }
+            ul { class: if quiet { "-mx-4 flex flex-col" } else { "card" }, role: "list", {children} }
         }
     }
 }

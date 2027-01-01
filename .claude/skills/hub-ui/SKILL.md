@@ -64,19 +64,29 @@ Semantics first, ARIA only to fill gaps.
 
 ## Layout and spacing (Operate mode: precision and restraint)
 
+- **Tone separates, not boxes:** the sidebar, a group of rows (`.card`) and the device's stage each have a tone of
+  their own on the page. No borders or shadows around groups; hairlines only between the rows inside one.
+- **Scale says what matters:** what is running is large (a device's tall row with its outline and numbers in columns
+  that line up, the panel's three numbers), what is off is small and sits on the page itself. Colour is for what needs
+  a look: a state that is as it should be is plain text (`Badge { tone: "quiet" }`), never a green badge per row.
+- **Each fact once per view:** no count or amount that another element on the same page says already.
+- **Sections are two columns from `lg` up** (`Section`, Setup's steps: `SECTION`, `SECTION_HEAD`): titles and their
+  actions down the left edge, rows beside them; stacked below `lg`.
+- **The device's panel:** its numbers, then tabs by what the folds are about (Inspect, Device, This browser:
+  panels.rs `Tabs`). A new fold goes into the tab it belongs to; no fourth level under a fold.
 - Spacing comes from Tailwind's 4 px scale and the roles below; don't invent one-offs:
-  page `px-4 py-6 sm:px-6`; page header to content `mb-5`; between sections `mb-6`/`gap-6`; section title to card
-  `mb-2`; row padding `px-4 py-2.5` (dense lists) or `px-4 py-3` (rows with a detail line); inline control gaps
+  page `px-4 pt-6 sm:px-8 sm:pt-8`; page header to content `mb-6`; between sections `mb-8`, `lg:mb-10`; section title
+  to card `gap-y-2.5`; row padding `px-4 py-2.5` (dense lists) or `px-4 py-3` (rows with a detail line); inline control gaps
   `gap-2`; icon-to-label `gap-1.5`/`gap-2`.
 - More space above a heading than below it; group by proximity before adding borders or cards; no nested cards.
-- Type scale: `text-xl` page title, `text-sm font-medium` section titles and row titles, `text-sm` body,
+- Type scale: `text-2xl` page title, `text-sm lg:text-base font-semibold` section titles, `text-sm font-medium` row titles, `text-sm` body,
   `text-xs` secondary facts. `tabular-nums` on changing numbers. Long names `truncate` with `min-w-0` on the flex
   child, and the full name in the accessible name or a `Tip`.
 - One primary (filled) button per view; `outline` for secondary, `ghost` for tool icons, `danger` for destructive
   (behind a confirm dialog).
 - Every interactive component has hover, focus, active, disabled, loading and error states; lists have an empty
   state (`Empty`) and a loading state; errors use `ErrorLine` with an action.
-- Responsive is structural: the sidebar becomes a drawer below `md`, toolbars wrap, side panels stack under the
+- Responsive is structural: the sidebar becomes a drawer below `lg`, toolbars wrap, side panels stack under the
   screen. Check 320, 390, 768 and 1280 px.
 
 ## Dioxus (0.7.10; read `~/.cargo/registry/src/*/dioxus-*-0.7.10` before assuming an API)
@@ -101,7 +111,7 @@ Semantics first, ARIA only to fill gaps.
 - **Building blocks** (`src/ui.rs`): Toolbar + `use_tool_item` (one Tab stop, arrow keys), Page, PageHeader / PageTitle (the h1, focused after a page move), Section
   (`list: true` → `ul`) and Row (`item: true` → `li`), FormRow (`for_id` → a real `label`), Facts + KV (`dl`),
   Modal (named, `alert` for destructive, `onsubmit` makes it a form, focus returns), MenuButton + MenuItem + MenuSep
-  (role menu, arrow keys), Tip (its text becomes the control's `aria-describedby`; Esc hides it), Badge,
+  (role menu, arrow keys), Shape (a device's outline, filled while it is on), Tip (its text becomes the control's `aria-describedby`; Esc hides it), Badge,
   DeviceState, Busy (status), Bar (`label`, value), Seg (DioxusLabs radio group), Pick (`id`, `autofocus`), Switch
   (`id`), Range (`valuetext`), Fold (heading + disclosure), Empty (`action`), ErrorLine (`id`, alert), Skeleton,
   SrOnly (`live`), `use_id(prefix)` for ids, `.muted` for secondary text.

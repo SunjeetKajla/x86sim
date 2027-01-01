@@ -173,15 +173,11 @@ pub fn PhoneHeader(id: String) -> Element {
     rsx! {
         div { class: "flex min-w-0 flex-1 items-center gap-2",
             Tip { text: "All devices", side: "bottom",
-                a { href: "#/", "aria-label": "Devices", class: "flex items-center gap-0.5 text-sm muted hover:text-zinc-950 dark:hover:text-zinc-50",
-                    Icon { name: "chevron-left", class: "size-4" }
-                    span { class: "hidden sm:inline", "Devices" }
-                }
+                a { href: "#/", "aria-label": "Devices", class: "btn ghost icon-sm -ms-1.5", Icon { name: "chevron-left" } }
             }
-            span { class: "hidden muted sm:inline", "aria-hidden": "true", "/" }
             // one per device (a one-item keyed list): a move to another device focuses its name too
-            for k in [id.clone()] { PageTitle { key: "{k}", title: name.clone(), class: "min-w-0 truncate text-sm font-semibold" } }
-            span { class: "hidden truncate text-xs muted md:inline", "{sub}" }
+            for k in [id.clone()] { PageTitle { key: "{k}", title: name.clone(), class: "min-w-0 truncate text-base font-semibold" } }
+            span { class: "hidden min-w-0 truncate text-sm muted md:inline", "{sub}" }
             // below 640 px the screen says it (the name keeps the room)
             if !st.is_empty() { DeviceState { state: st.clone(), class: "shrink-0 max-sm:hidden" } }
             if p.as_ref().is_some_and(|p| p.taken_over) { span { class: "hidden sm:inline-flex", Badge { tone: "info", tip: "Agents can only look at it", if h.control() { "You have control" } else { "Taken over" } } } }
@@ -276,11 +272,11 @@ fn PowerButtons(p: Phone, pending: bool) -> Element {
         spawn(crate::pages::devices::power(p3.clone(), pause_act));
     };
     rsx! {
-        div { class: "flex shrink-0 items-center gap-2",
+        div { class: "flex shrink-0 items-center gap-1 sm:gap-1.5",
             if running { TakeOver { p: p.clone() } }
             if running {
                 Tip { text: if pending { "Pairing changed since this device started" } else if apply { "Feature or start settings changed since this device started" } else { "Stop and start again" }, side: "bottom",
-                    button { class: if apply { "btn sm max-sm:w-7 max-sm:px-0" } else { "btn outline sm max-sm:w-7 max-sm:px-0" }, r#type: "button", onclick: restart,
+                    button { class: if apply { "btn sm max-sm:w-7 max-sm:px-0" } else { "btn ghost sm max-sm:w-7 max-sm:px-0" }, r#type: "button", onclick: restart,
                         Icon { name: "refresh-cw" }
                         span { class: "max-sm:sr-only", if apply { "Restart to apply" } else { "Restart" } }
                     }
@@ -288,7 +284,7 @@ fn PowerButtons(p: Phone, pending: bool) -> Element {
             }
             if running {
                 Tip { text: pause_tip, side: "bottom",
-                    button { class: "btn outline sm max-sm:w-7 max-sm:px-0", r#type: "button", onclick: pause,
+                    button { class: "btn ghost sm max-sm:w-7 max-sm:px-0", r#type: "button", onclick: pause,
                         Icon { name: pause_icon }
                         span { class: "max-sm:sr-only", "{pause_label}" }
                     }
@@ -352,7 +348,7 @@ pub fn Floated(id: String) -> Element {
     let back = pid.clone();
     rsx! {
         div { class: "flex h-full flex-col",
-            header { class: "flex h-12 shrink-0 items-center gap-2 border-b px-3 sm:px-4", PhoneHeader { id: id.clone() } }
+            header { class: "flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4", PhoneHeader { id: id.clone() } }
             // the focus in here when the device comes back goes on to Detach window (float.rs set_floating)
             div { class: "grid flex-1 place-items-center bg-zinc-100 p-8 text-center dark:bg-zinc-900", "data-floated": "{pid}",
                 div { class: "flex flex-col items-center gap-3",
@@ -550,10 +546,10 @@ pub fn PhoneView(id: String, #[props(default)] float: bool) -> Element {
                 if let Some(p) = p.clone().filter(|p| control && p.state == "running") { div { class: "ml-auto shrink-0", TakeOver { p } } }
             }
         } else {
-            header { class: "flex h-12 shrink-0 items-center gap-2 border-b px-3 sm:px-4", PhoneHeader { id: id.clone() } }
+            header { class: "flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4", PhoneHeader { id: id.clone() } }
         }
         div { class: "flex min-h-0 flex-1 flex-col lg:flex-row", role: float.then_some("main"),
-            div { class: if float { "relative flex min-h-0 min-w-0 flex-1 items-center justify-center gap-3.5 bg-zinc-100 p-2 dark:bg-zinc-900" } else { "relative flex h-[72dvh] min-h-0 min-w-0 shrink-0 items-center justify-center gap-3.5 bg-zinc-100 p-2 lg:h-auto lg:flex-1 dark:bg-zinc-900" },
+            div { class: if float { "relative flex min-h-0 min-w-0 flex-1 items-center justify-center gap-3.5 bg-zinc-100 p-2 dark:bg-zinc-900" } else { "relative flex h-[72dvh] min-h-0 min-w-0 shrink-0 items-center justify-center gap-3.5 bg-zinc-200/60 p-2 lg:h-auto lg:flex-1 dark:bg-zinc-900" },
                 onmounted: move |e| put(4, e),
                 if let Some(pp) = peer.clone().filter(|p| p.platform == "watchos") { PairBox { key: "{pp.id}", partner: pp, control, first: true } }
                 div { class: "screenwrap", onmounted: move |e| put(1, e),
@@ -609,7 +605,7 @@ pub fn PhoneView(id: String, #[props(default)] float: bool) -> Element {
             // and clipped sideways, so those past a truncated cell don't make it (or the panels) scroll sideways
             if !float {
                 aside { id: "dv-side", "aria-label": "Device panels", tabindex: "-1",
-                    class: "relative w-full shrink-0 overflow-x-clip border-l bg-white outline-none lg:w-88 lg:overflow-y-auto dark:bg-zinc-950",
+                    class: "relative w-full shrink-0 overflow-x-clip bg-white outline-none lg:w-88 lg:overflow-y-auto dark:bg-zinc-950",
                     onmounted: move |e| side.set(Some(e.data())),
                     panels::SidePanels {}
                 }
@@ -722,7 +718,7 @@ fn ToolColumn(vertical: bool, #[props(default, into)] class: String, onwidth: Op
     let tab_i = control.then(&mut next);
     let (sound_i, rec_i, shot_i, more_i) = (next(), next(), next(), next());
     let device_group = !hw.is_empty() || type_i.is_some();
-    let pill = if vertical { "flex flex-wrap items-center gap-0.5 *:[writing-mode:horizontal-tb] rounded-xl border bg-white/80 p-1 backdrop-blur dark:bg-zinc-950/80" } else { "flex flex-wrap items-center justify-center gap-0.5" };
+    let pill = if vertical { "flex flex-wrap items-center gap-0.5 *:[writing-mode:horizontal-tb] rounded-xl bg-white p-1 dark:bg-zinc-950" } else { "flex flex-wrap items-center justify-center gap-0.5" };
     let sep = if vertical { "my-1.5 h-px w-6 bg-zinc-200 dark:bg-zinc-800" } else { "mx-1 h-6 w-px bg-zinc-200 dark:bg-zinc-800" };
     let id = v.id.read().clone();
     let shot = api::with_token(&api::phone_path(&id, "screenshot.png"));
@@ -761,7 +757,8 @@ fn ToolColumn(vertical: bool, #[props(default, into)] class: String, onwidth: Op
                         Tool { index: i, icon: "keyboard", label: "Type text into the device", side, off, onclick: move |_| { let mut ps = v.paste; ps.set(true) } }
                     }
                 }
-                if !vertical { div { class: sep, "aria-hidden": "true" } }
+                // (this browser's tools on a line of their own)
+                if !vertical { div { class: "h-0 basis-full", "aria-hidden": "true" } }
             }
             div { class: pill, role: "group", "aria-label": "This browser",
                 if let Some(i) = window_i {
