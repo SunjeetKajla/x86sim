@@ -1169,6 +1169,17 @@ static void springboard_info(NSMutableDictionary* d) {
 	}
 }
 
+// The fingers this process's windows have right now; nil: this UIKit does not tell
+static NSNumber* fingers(void) {
+	SEL s = NSSelectorFromString(@"_touchesEvent");
+	UIApplication* app = UIApplication.sharedApplication;
+	if (![app respondsToSelector:s]) return nil;
+	int n = 0;
+	for (UITouch* t in ((UIEvent * (*)(id, SEL)) objc_msgSend)(app, s).allTouches)
+		n += t.phase != UITouchPhaseEnded && t.phase != UITouchPhaseCancelled;
+	return @(n);
+}
+
 static NSMutableDictionary* info(void) {
 	UIApplication* app = UIApplication.sharedApplication;
 	NSMutableDictionary* d = [NSMutableDictionary dictionary];
@@ -1180,6 +1191,7 @@ static NSMutableDictionary* info(void) {
 		return d;
 	}
 	d[@"state"] = app_state();
+	d[@"touches"] = fingers();
 	CGRect b = screen_bounds();
 	d[@"screen"] = @[ @(b.size.width), @(b.size.height), @(screen_scale()) ];
 	NSMutableArray* ws = [NSMutableArray array];
