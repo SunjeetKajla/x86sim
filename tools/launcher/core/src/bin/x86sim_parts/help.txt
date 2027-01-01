@@ -321,7 +321,7 @@ Apps (as xcrun simctl install/uninstall/launch)
   profile [PHONE] BUNDLEID|PID [--secs N] [--out FILE] [--format speedscope|gecko|text] [--period-us N]
                        CPU profile of the app (as Instruments' Time Profiler): top functions by self / total time per
                        thread, and a speedscope or Firefox Profiler file (the translator's sampler, profile.rs)
-  features [DEVICE] [list] [--json] | features get ID | features set ID on|off | features preset full|lean|minimal
+  features [DEVICE] [list] [--json] | features get ID | features set ID on|off|auto | features preset full|lean|minimal
                        the parts of iOS an iPhone or iPad runs, simulator or retail (Siri, widgets, iCloud, ...); lean
                        and minimal take less memory. They apply at the next start
   gpu [PHONE] [list] | gpu floor | gpu [PHONE] set auto|cpu|NAME|ID

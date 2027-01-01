@@ -2,6 +2,14 @@
   "$defs": {
     "FeatureState": {
       "properties": {
+        "auto": {
+          "description": "not switched: it comes on when an app needs it",
+          "type": "boolean"
+        },
+        "can_auto": {
+          "description": "it can be left to that (`features set ID auto`)",
+          "type": "boolean"
+        },
         "cost_mb": {
           "format": "uint64",
           "minimum": 0,
@@ -35,6 +43,8 @@
         "desc",
         "tech",
         "enabled",
+        "auto",
+        "can_auto",
         "default",
         "cost_mb",
         "when"

@@ -525,6 +525,8 @@ pub fn keep_shipped(jobs: &mut Vec<String>, runtime: &Path) -> Vec<String> {
 pub struct Features {
     pub drop: Vec<String>,
     pub add: Vec<String>,
+    /// jobs of a feature on auto that nothing needs yet (crate::widgets): made, not loaded
+    pub later: Vec<String>,
     pub park: Vec<String>,
     pub unpark: Vec<String>,
     pub keep_widgets: bool,
@@ -554,6 +556,11 @@ fn features_on(dev: &Path, platform: &str) -> Features {
     if once {
         on.insert("wallpaper", true);
     }
+    let auto: Vec<&crate::features::Feature> = defs.iter().filter(|f| prof.auto(f, platform)).collect();
+    let needed = !auto.is_empty() && crate::widgets::needed(dev);
+    for f in auto.iter().filter(|_| needed) {
+        on.insert(&f.id, true);
+    }
     let is = |f: &crate::features::Feature| on[f.id.as_str()];
     let all = |on_: bool, pick: fn(&crate::features::Feature) -> &Vec<String>| -> Vec<String> { defs.iter().filter(|f| is(f) == on_).flat_map(|f| pick(f).iter().cloned()).collect() };
     let keep = all(true, |f| &f.jobs);
@@ -563,10 +570,11 @@ fn features_on(dev: &Path, platform: &str) -> Features {
     Features {
         drop,
         add: all(true, |f| &f.add_jobs),
+        later: auto.iter().filter(|_| !needed).flat_map(|f| f.add_jobs.iter().cloned()).collect(),
         park: all(false, |f| &f.park),
         unpark: all(true, |f| &f.unpark),
         keep_widgets: defs.iter().any(|f| is(f) && f.keep_widgets),
-        changed: defs.iter().filter(|f| is(f) != f.default && !(once && f.id == "wallpaper")).map(|f| f.id.clone()).collect(),
+        changed: defs.iter().filter(|f| is(f) != f.default && !(once && f.id == "wallpaper") && !prof.auto(f, platform)).map(|f| f.id.clone()).collect(),
         wallpaper_once: once,
     }
 }

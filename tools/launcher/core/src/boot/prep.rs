@@ -72,6 +72,11 @@ fn strip(v: Value) -> Value {
     }
 }
 
+/// Whether the Home Screen has a widget
+pub fn has_widgets(sb: &Path) -> bool {
+    Value::from_file(sb.join("IconState.plist")).is_ok_and(|v| strip(v.clone()) != v)
+}
+
 /// Strip home-screen / Today widgets so SpringBoard does not demand WidgetRenderer (even with park). Speed 9: a fresh
 /// device has no IconState yet, so SpringBoard wrote its default layout on the first boot, with the Maps and Calendar
 /// widgets (two blank white tiles: no chronod / WidgetRenderer): the same layout is seeded without widgets. iPad:

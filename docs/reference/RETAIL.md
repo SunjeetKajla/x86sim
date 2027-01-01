@@ -366,7 +366,7 @@ process dirtied the inherited pages, memory reached 21 GB, and the host swapped.
 ## Switching parts of iOS off
 
 A new retail iPhone or iPad runs all of iOS, as a real one does. Its switches are the simulator's: the hub's Features
-fold, `x86sim features preset full|lean|minimal`, `features set ID on|off`, MCP `features_*`, `pool up --preset`.
+fold, `x86sim features preset full|lean|minimal`, `features set ID on|off|auto`, MCP `features_*`, `pool up --preset`.
 They apply at the next start and can be switched back at any time; nothing in the device is deleted.
 
 - **What a switch does:** its services (`retail` in `cli/libexec/arm64/features-def.json`) go into launchd's own list of
