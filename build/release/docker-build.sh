@@ -4,6 +4,8 @@
 set -e
 X=$(cd "$(dirname "$0")/../.." && pwd)
 O=$X/build/release/out; mkdir -p "$O" "$O/cargo-home"
+# the AppImage runtime is built in a container of its own, so out here: build.sh in there finds it done
+[ -z "$APPIMAGE" ] || RUNTIME_DL=$O/appimage-runtime-build "$X/build/appimage-runtime.sh" "$O/appimage-runtime"
 docker build -q -t x86sim-release "$X/build/release"
 docker run --rm -u "$(id -u):$(id -g)" -v "$X:/src:ro" -v "$O:/src/build/release/out" \
 	-e JOBS="${JOBS:-8}" -e STEPS -e HOME=/src/build/release/out -e CARGO_HOME=/src/build/release/out/cargo-home \

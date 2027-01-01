@@ -35,6 +35,8 @@ device.
 **Inside the AppImage** (zstd squashfs; `appimage.sh` prints its size; nothing from Apple):
 
 ```
+(in front of the squashfs)     the AppImage runtime, which mounts it and starts AppRun (build/appimage-runtime.sh: a
+                               pinned upstream commit and our patch, so that no process and mount stay behind)
 AppRun                         entry (build/release/AppRun)
 usr/share/x86sim/
   VERSION, DARLING_ID          version; content hash of the Darling tree (a new AppImage reinstalls Darling only if it changed)
@@ -62,6 +64,7 @@ usr/share/x86sim/
   licenses/                    Darling (GPL-3 / APSL parts), dynarmic (0BSD), metal2vulkan (GPL-2+/LGPL-3+), iDroid
                                (GPL-3.0-or-later), reims-vgpu (GPL-2+/LGPL-3+), SDL3 (Zlib), astcenc (Apache-2),
                                lzfse (BSD-3), omarchy-apple-dev (MIT), webinspector (BSD-2 + MIT), vrooom (Apache-2.0), dsc-builder (APSL-2.0/GPL-3+),
+                               the AppImage runtime (MIT, with libfuse LGPL-2.1 and squashfuse BSD-2),
                                x86Sim's own (GPL-3); NOTICE lists them all
 ```
 
@@ -275,7 +278,7 @@ for the result and any phones to restart.
 - `build/release/deps-ubuntu.sh`: packages on Ubuntu 24.04 + clang 23 from apt.llvm.org (+ `/usr/include/asm` link:
   Darling's fseventsd includes `<linux/types.h>` without Debian's multiarch dir).
 - `build/release/build.sh`: Darling (prefix `/opt/x86sim/darling`, `DESTDIR`), arm64jit, arm64host, mtlvk, launcher,
-  retail (`ikernel`, `fwprep`, `gpu-host` / `reims-vgpu`, guest helpers), vrooom, dscbuilder; reads the
+  retail (`ikernel`, `fwprep`, `gpu-host` / `reims-vgpu`, guest helpers), vrooom, dscbuilder, appimage_runtime (in docker); reads the
   checkout only, writes `build/release/out` (gitignored). `CCACHE=1` uses ccache (hits only when the checkout
   and OUT paths are the same as the cached build's: Darling's compile lines carry both). Reproducible Darling:
   `ZERO_AR_DATE=1` (ld64's N_OSO object timestamps) and `SOURCE_DATE_EPOCH` = Darling's commit time (`__DATE__`), so
@@ -283,11 +286,11 @@ for the result and any phones to restart.
 - `build/release/appimage.sh`: payload, Darling tree, retail stack (`bin/ikernel`, `fwprep`, `gpu/`, `guest/`,
   `guest-mac/`), pinned tools (ipsw, 7-Zip, rcodesign; sha256 checked), the Web Inspector frontend
   (`build/webinspector.sh`: needs `zstd` and glib's `gresource`, in deps-ubuntu.sh), licenses, Apple-content check,
-  appimagetool with the AppImage runtime (both pinned, sha256 checked) → `x86sim-<version>-x86_64.AppImage` + `.zsync` + `SHA256SUMS`.
+  appimagetool (pinned, sha256 checked) with our AppImage runtime → `x86sim-<version>-x86_64.AppImage` + `.zsync` + `SHA256SUMS`.
 - `build/release/docker-build.sh`: the same in an `ubuntu:24.04` container with the checkout mounted read-only (local
   check of the CI build).
 - `.github/workflows/build.yml` (reusable): builds only what changed. `build/release/ci.sh keys` gives each component
-  (Darling + arm64host, arm64jit, mtlvk, launcher, retail, vrooom, dscbuilder) a cache key from the git
+  (Darling + arm64host, arm64jit, mtlvk, launcher, retail, vrooom, dscbuilder, appimage_runtime) a cache key from the git
   objects of its inputs (its dirs, its submodule's commit, the build scripts, files it compiles in); a component whose
   key is cached is restored (`ci.sh stage`; Darling's setuid/sticky modes are reapplied, the cache's tar drops them),
   the others are built and cached (`ci.sh collect`, which also keeps their submodules' licenses for appimage.sh). Free

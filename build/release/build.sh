@@ -5,12 +5,13 @@
 #   execs $PREFIX/bin/darlingserver, darlingserver overlays $PREFIX/libexec/darling) and installed with DESTDIR into
 #   $OUT/destdir. The setup wizard's privileged step copies it to /opt/x86sim/darling-<version> (root-owned, bin/darling
 #   setuid) and points the /opt/x86sim/darling symlink at it.
-#   JOBS (default nproc), STEPS (default "darling arm64jit arm64host mtlvk launcher retail vrooom dscbuilder")
+#   JOBS (default nproc), STEPS (default "darling arm64jit arm64host mtlvk launcher retail vrooom dscbuilder
+#   appimage_runtime")
 set -e
 X=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=$(mkdir -p "${OUT:-$X/build/release/out}" && cd "${OUT:-$X/build/release/out}" && pwd)
 JOBS=${JOBS:-$(nproc)}
-STEPS=${STEPS:-darling arm64jit arm64host mtlvk launcher retail vrooom dscbuilder}
+STEPS=${STEPS:-darling arm64jit arm64host mtlvk launcher retail vrooom dscbuilder appimage_runtime}
 PREFIX=/opt/x86sim/darling
 DB=$OUT/dbuild
 DEST=$OUT/destdir
@@ -89,6 +90,13 @@ dscbuilder)
 	step "dscbuilder"
 	JOBS=$JOBS DSCBUILDER_DL=$OUT/dscbuilder-build "$X/build/dsc-builder.sh" "$OUT/dscbuilder" > "$OUT/dscbuilder.log" 2>&1 \
 		|| { tail -30 "$OUT/dscbuilder.log"; exit 1; }
+	;;
+appimage_runtime)
+	# the program at the start of the AppImage (build/appimage-runtime.sh, in docker; skipped when $OUT/appimage-runtime
+	# is this commit and patch)
+	step "appimage_runtime"
+	RUNTIME_DL=$OUT/appimage-runtime-build "$X/build/appimage-runtime.sh" "$OUT/appimage-runtime" > "$OUT/appimage-runtime.log" 2>&1 \
+		|| { tail -30 "$OUT/appimage-runtime.log"; exit 1; }
 	;;
 *) echo "unknown step $s"; exit 1 ;;
 esac; done
