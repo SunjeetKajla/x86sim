@@ -161,6 +161,7 @@ uint32_t g_cache_platform = 7;
 uint32_t g_cache_minos = 0x1b0000;
 bool g_cache_minos_checked = false;
 u64 g_stub_code_hash = 0xcbf29ce484222325ull;  // FNV-1a over each stub's install name and __TEXT
+u64 g_stub_code_only_hash = 0xcbf29ce484222325ull;  // the same without the header
 
 // A real file with the stub's bytes, for F_GETPATH. dyld_sim records an image's path from F_GETPATH on the fd it
 // opened; Darling answers that from /proc/self/fd, which for the memfd is "memfd:libsystem_kernel.dylib (deleted)", and
@@ -562,6 +563,11 @@ StubLib build_stub_dylib(const std::string &install, const std::vector<std::stri
 
     for (size_t k = 0; k < install.size() + text_size; k++)
         g_stub_code_hash = (g_stub_code_hash ^ (k < install.size() ? (uint8_t)install[k] : f[k - install.size()])) * 0x100000001b3ull;
+    auto add_code = [](const uint8_t *p, size_t n) {
+        for (size_t k = 0; k < n; k++) g_stub_code_only_hash = (g_stub_code_only_hash ^ p[k]) * 0x100000001b3ull;
+    };
+    add_code((const uint8_t *)install.data(), install.size());
+    add_code((const uint8_t *)code.data(), code.size() * 4);
     StubLib lib; lib.install_name = install; lib.size = f.size();
     lib.trie_off = le_off; lib.trie_size = trie.size();
     const std::string file = install.substr(install.rfind('/') + 1);
@@ -578,6 +584,31 @@ StubLib build_stub_dylib(const std::string &install, const std::vector<std::stri
 }
 
 u64 stub_code_hash() { return g_stub_code_hash; }
+u64 stub_code_only_hash() { return g_stub_code_only_hash; }
+u64 stub_copies_code_only_hash(const std::string &dir, u64 full) {
+    u64 h = 0xcbf29ce484222325ull, code = h;
+    auto add = [](u64 &to, const void *p, size_t n) {
+        for (size_t k = 0; k < n; k++) to = (to ^ ((const uint8_t *)p)[k]) * 0x100000001b3ull;
+    };
+    for (const auto &l : g_libs) {  // in the order they were made
+        const int fd = open((dir + "/stubs/" + l.install_name.substr(l.install_name.rfind('/') + 1)).c_str(), O_RDONLY | O_CLOEXEC);
+        struct stat st;
+        std::vector<uint8_t> f(fd >= 0 && fstat(fd, &st) == 0 && st.st_size < (1 << 20) ? (size_t)st.st_size : 0);
+        const bool whole = !f.empty() && pread(fd, f.data(), f.size(), 0) == (ssize_t)f.size();
+        if (fd >= 0) close(fd);
+        // as build_stub_dylib writes them: __TEXT is the first command, with its one section
+        struct { mach_header_64 mh; segment_command_64 seg; section_64 sect; } t;
+        if (!whole || f.size() < sizeof t) return 0;
+        memcpy(&t, f.data(), sizeof t);
+        if (t.mh.magic != MH_MAGIC_64 || t.seg.cmd != LC_SEGMENT_64 || strcmp(t.seg.segname, "__TEXT") || t.seg.filesize > f.size() ||
+            t.sect.offset > f.size() || t.sect.size > f.size() - t.sect.offset)
+            return 0;
+        for (u64 *to : {&h, &code}) add(*to, l.install_name.data(), l.install_name.size());
+        add(h, f.data(), t.seg.filesize);
+        add(code, f.data() + t.sect.offset, t.sect.size);
+    }
+    return h == full ? code : 0;
+}
 
 // " (name+offset)" of the export at or before an offset in a stub dylib's file, for crash reports (where()). Read from the
 // dylib's export trie only then: a table of the names took every process 55 KB.
