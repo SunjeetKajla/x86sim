@@ -6,6 +6,7 @@
 // where the bytes are equal. Mapped private, a page that is written later becomes the process's own again.
 // A second pass before the program's main does the same with the pages that are read-only by then: dyld_sim has fixed up the shared
 // cache's constants, which is the same work in every process again.
+// shared_file does it for a file every process makes: the stub dylibs (stubdylib.cpp), 138 KB in each.
 // X86SIM_A64_SAME_PAGES=0 turns it off.
 #include "a64.h"
 #include <algorithm>
@@ -17,6 +18,7 @@
 #include <shared_mutex>
 #include <string>
 #include <sys/mman.h>
+#include <sys/personality.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
@@ -87,27 +89,69 @@ std::vector<u64> own_pages(const std::vector<Mapping> &v) {
     return out;
 }
 
-void publish(const std::string &path, const std::vector<u64> &pages) {
+// A new file at `path`, whole from the moment it is there. `write`: fills it, false if that failed.
+template <class F>
+void publish(const std::string &path, F write) {
     const std::string tmp = path + ".tmp" + std::to_string(getpid());
     const int fd = open(tmp.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd < 0) return;
+    const bool ok = write(fd);
+    close(fd);
+    if (ok) (void)!link(tmp.c_str(), path.c_str());  // (another process may have been first)
+    unlink(tmp.c_str());
+}
+
+bool write_pages(int fd, const std::vector<u64> &pages) {
     const u64 at = data_at(pages.size());
     Header h{};
     memcpy(h.magic, kMagic, sizeof h.magic);
     h.pages = pages.size();
     bool ok = pwrite(fd, &h, sizeof h, 0) == (ssize_t)sizeof h && pwrite(fd, pages.data(), pages.size() * 8, sizeof h) == (ssize_t)(pages.size() * 8);
     for (size_t i = 0; ok && i < pages.size(); i++) ok = pwrite(fd, (void *)pages[i], kPage, (off_t)(at + i * kPage)) == (ssize_t)kPage;
-    close(fd);
-    if (ok) (void)!link(tmp.c_str(), path.c_str());  // (another process may have been first)
-    unlink(tmp.c_str());
+    return ok;
 }
+
+bool same_pages_off() {
+    const char *e = getenv("X86SIM_A64_SAME_PAGES");
+    return e && atoi(e) == 0;
+}
+
+std::string run_dir(const std::string &prefix) { return prefix + "/private/var/run/"; }  // (emptied when the phone starts)
 }  // namespace
 
+int shared_file(const std::string &name, const std::vector<uint8_t> &bytes) {
+    if (same_pages_off() || !(personality(0xffffffff) & ADDR_NO_RANDOMIZE)) return -1;  // (its addresses are its own)
+    static const std::string prefix = [] {
+        u64 key;
+        std::string p;
+        library_data(&key, &p, false);
+        return p;
+    }();
+    if (prefix.empty()) return -1;
+    // launchd_sim and a few processes that load something more have other addresses in it: room for some versions, and an end to them
+    for (int k = 0; k < 8; k++) {
+        const std::string path = run_dir(prefix) + "x86sim-" + name + "." + std::to_string(k);
+        int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) {
+            publish(path, [&](int f) { return pwrite(f, bytes.data(), bytes.size(), 0) == (ssize_t)bytes.size(); });
+            if ((fd = open(path.c_str(), O_RDONLY | O_CLOEXEC)) < 0) return -1;
+        }
+        struct stat st;
+        if (fstat(fd, &st) == 0 && (size_t)st.st_size == bytes.size()) {
+            void *m = mmap(nullptr, bytes.size(), PROT_READ, MAP_PRIVATE, fd, 0);
+            const bool same = m != MAP_FAILED && !memcmp(m, bytes.data(), bytes.size());
+            if (m != MAP_FAILED) munmap(m, bytes.size());
+            if (same) return fd;
+        }
+        close(fd);
+    }
+    return -1;
+}
+
 void share_same_pages(bool constants) {
-    const char *e = getenv("X86SIM_A64_SAME_PAGES");
     // A write between the comparison and the mapping would be lost. So the first pass is for a process with one thread; in the
     // second, a read-only page has to be made writable first, which needs the lock.
-    if ((e && atoi(e) == 0) || (!constants && !one_thread())) return;
+    if (same_pages_off() || (!constants && !one_thread())) return;
     std::unique_lock l(g_cache_prot_mu, std::defer_lock);  // a guest's changes of protection hold it shared
     if (constants) l.lock();
     u64 key;
@@ -116,10 +160,11 @@ void share_same_pages(bool constants) {
     if (prefix.empty()) return;
     char hex[20];
     snprintf(hex, sizeof hex, "%016lx%s", (unsigned long)key, constants ? "c" : "");
-    const std::string path = prefix + "/private/var/run/x86sim-same-pages." + hex;
+    const std::string path = run_dir(prefix) + "x86sim-same-pages." + hex;
     const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
-        publish(path, own_pages(maps));
+        const std::vector<u64> pages = own_pages(maps);
+        publish(path, [&](int f) { return write_pages(f, pages); });
         return;
     }
     struct stat st;

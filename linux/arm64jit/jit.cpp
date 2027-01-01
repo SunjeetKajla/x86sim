@@ -1601,10 +1601,13 @@ void GuestThread::InterpreterFallback(u64 pc, size_t n) {
 }
 
 // "file+offset" of a guest address outside the shared cache (from /proc/self/maps), for crash reports.
-static std::string stub_symbol(const char *path, u64 off) {  // "/memfd:libsystem_kernel.dylib (deleted)"
-    if (strncmp(path, "/memfd:", 7) != 0) return "";
-    std::string file(path + 7);
-    if (auto sp = file.find(" (deleted)"); sp != std::string::npos) file.resize(sp);
+// "/memfd:libsystem_kernel.dylib (deleted)", or the phone's one copy, ".../x86sim-libsystem_kernel.dylib.0" (shared_file)
+static std::string stub_symbol(const char *path, u64 off) {
+    static constexpr char kShared[] = "/private/var/run/x86sim-";
+    const char *shared = strstr(path, kShared);
+    if (!shared && strncmp(path, "/memfd:", 7) != 0) return "";
+    std::string file(shared ? shared + sizeof kShared - 1 : path + 7);
+    if (auto end = shared ? file.rfind('.') : file.find(" (deleted)"); end != std::string::npos) file.resize(end);
     return stub_export_at(file, off);
 }
 // "cache" for the dyld cache (its file's mappings, its private anonymous pieces, or nothing mapped in its window),
