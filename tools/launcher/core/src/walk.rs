@@ -5,12 +5,13 @@
 //! - The map file is also the checkpoint: a control not tried yet is `todo`, it is written after every tap, and a walk
 //!   given the same file goes on from there.
 //! - What could change or destroy something is left alone ([`DENY`], switches, fields, the system's own alerts), and
-//!   the map says why.
+//!   the map says why. Fields that [`Limits::inputs`] has a text for are filled in; the map never holds the text.
 //! - Rules ([`crate::rules`]) are looked at after every tap; a broken one is noted with its way and the walk goes on.
 //! - A screen nothing leads out of (no control, no back button, no swipe) is a dead end.
 //! - A crash is an edge of the map as any other: the shortest way to it is a flow file ([`Map::flow`]), which
 //!   `x86sim flow run` repeats and `flow shrink` cuts down.
 use crate::ax::{self, After, El, Snapshot};
+use crate::axact::{FillField, Submit};
 use crate::flow::{Flow, Setup};
 use crate::instance::Instance;
 use crate::json::Schema;
@@ -103,6 +104,8 @@ pub enum Outcome {
     Screen(String),
     /// another app came up (its bundle id)
     App(String),
+    /// a field: a text given for it is typed before another control of its screen is tapped
+    Filled,
     /// the app crashed (the crash record)
     Crash(String),
     /// not tapped, and why
@@ -121,11 +124,15 @@ pub struct Limits {
     /// words left alone besides [`DENY`], and words of it that are allowed
     pub deny: Vec<String>,
     pub allow: Vec<String>,
+    /// fields by their label (or id:...) and what to type into them; `*`: into any other
+    pub inputs: Vec<(String, String)>,
+    /// switches are tapped too, and back again
+    pub switches: bool,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { screens: 50, depth: 4, controls: 40, time: Duration::from_secs(600), deny: vec![], allow: vec![] }
+        Limits { screens: 50, depth: 4, controls: 40, time: Duration::from_secs(600), deny: vec![], allow: vec![], inputs: vec![], switches: false }
     }
 }
 
@@ -135,6 +142,8 @@ pub trait App: Eyes {
     fn start(&mut self) -> Result<Snapshot>;
     /// A tap on exactly this control: the screen after it
     fn tap(&mut self, c: &Control) -> Result<Snapshot>;
+    /// Types into the fields (target, text) that don't hold it yet
+    fn fill(&mut self, fields: &[(String, String)]) -> Result<()>;
     /// The screen scrolled down by most of a screen
     fn scroll(&mut self) -> Result<Snapshot>;
     /// The way out of a page or sheet that no button shows: the `n`th gesture to try, its name and the screen after it
@@ -185,6 +194,18 @@ impl App for Device<'_> {
         moved.filter(|m| find(m).is_some()).map_or(Ok(now), |m| tap(&m))
     }
 
+    fn fill(&mut self, fields: &[(String, String)]) -> Result<()> {
+        let s = ax::snapshot(self.0, ax::SnapOpts::default())?;
+        // (a password shows as many dots as it has letters)
+        let holds = |e: &El, t: &str| e.value.as_deref().is_some_and(|v| v == t || (e.role == "securefield" && v.chars().count() == t.chars().count()));
+        let has = |to: &str, t: &str| s.elements.iter().any(|e| target(e).as_deref() == Some(to) && holds(e, t));
+        let todo: Vec<FillField> = fields.iter().filter(|(to, t)| !has(to, t)).map(|(to, t)| FillField { target: to.clone(), text: t.clone(), clear: None }).collect();
+        if !todo.is_empty() {
+            crate::axact::fill(self.0, &todo, &Submit::None, After::None)?;
+        }
+        Ok(())
+    }
+
     fn scroll(&mut self) -> Result<Snapshot> {
         // an error: nothing here scrolls
         let s = ax::scroll(self.0, "down", 1.1, None, After::Full).ok().and_then(|r| r.screen);
@@ -229,8 +250,24 @@ fn title(s: &Snapshot) -> &str {
     parts(s).filter(|e| e.role == "heading").min_by(|a, b| a.frame[1].total_cmp(&b.frame[1])).map(label).unwrap_or("")
 }
 
+/// A text with each number as one #: "$1,205.50" and "$7.50" are alike
 fn digits(s: &str) -> String {
-    s.chars().map(|c| if c.is_numeric() { '#' } else { c }).collect()
+    let num = |c: char| c.is_numeric() || c == '#';
+    let (mut o, mut rest) = (String::new(), s.chars().peekable());
+    while let Some(c) = rest.next() {
+        if !num(c) {
+            o.push(c);
+            continue;
+        }
+        if !o.ends_with('#') {
+            o.push('#');
+        }
+        let mut next = rest.clone();
+        if next.next().is_some_and(|c| matches!(c, '.' | ',')) && next.next().is_some_and(num) {
+            rest.next();
+        }
+    }
+    o
 }
 
 fn keys(s: &Snapshot) -> BTreeSet<String> {
@@ -253,7 +290,7 @@ fn skip(e: &El, lim: &Limits) -> Option<String> {
     if e.web {
         return Some("web page".into());
     }
-    if !matches!(e.role.as_str(), "button" | "link" | "cell" | "tab" | "icon" | "node" | "element") {
+    if !matches!(e.role.as_str(), "button" | "link" | "cell" | "tab" | "icon" | "node" | "element") && !(lim.switches && e.role == "switch") {
         return Some("not a button".into());
     }
     let words = format!(" {} ", l.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
@@ -262,10 +299,66 @@ fn skip(e: &El, lim: &Limits) -> Option<String> {
     word.map(|w| format!("could change something ({w})"))
 }
 
+/// What to type into the field `to` (its target)
+fn input<'a>(inputs: &'a [(String, String)], to: &str) -> Option<&'a str> {
+    let name = if to.starts_with("id:") { to } else { to.split_once(':').map_or(to, |x| x.1) };
+    let of = |n: &str| inputs.iter().find(|(k, _)| k.trim().eq_ignore_ascii_case(n)).map(|x| x.1.as_str());
+    of(name).or_else(|| of("*"))
+}
+
+/// The texts of an inputs file: a table (TOML, or JSON by the extension) of fields and what to type into them
+pub fn inputs(path: &Path) -> Result<Vec<(String, String)>> {
+    let read = || -> Result<Vec<(String, String)>> {
+        let text = std::fs::read_to_string(path)?;
+        let t: serde_json::Map<String, Value> = if crate::flow::is_toml(path) { toml::from_str(&text)? } else { serde_json::from_str(&text)? };
+        let one = |(k, v): (String, Value)| match v {
+            Value::String(s) => Ok((k, s)),
+            Value::Number(n) => Ok((k, n.to_string())),
+            _ => anyhow::bail!("{k}: a text, not {v}"),
+        };
+        t.into_iter().map(one).collect()
+    };
+    read().with_context(|| format!("inputs: {}", path.display()))
+}
+
+impl Screen {
+    /// Its heading as [`keys`] has it; "": its title is not one
+    fn heading(&self) -> String {
+        let t = digits(&self.title);
+        if self.keys.contains(&format!("heading {t}")) { t } else { String::new() }
+    }
+
+    /// How much a screen with the heading `t` and the keys `k` is this one, if it is. One title: most of the smaller
+    /// set is in the other (a list scrolled, still loading, or another item's page); else nearly everything is the same.
+    fn likeness(&self, t: &str, k: &BTreeSet<String>) -> Option<f64> {
+        let (both, less) = (self.keys.intersection(k).count() as f64, self.keys.len().min(k.len()).max(1));
+        let mut titles = self.keys.iter().filter_map(|h| h.strip_prefix("heading ")).peekable();
+        // (without a title, a few elements say too little: an empty page has a back button too)
+        let same = if t.is_empty() { titles.peek().is_none() && less > 4 } else { titles.any(|h| h == t) };
+        let (part, all) = (both / less as f64, both / self.keys.union(k).count().max(1) as f64);
+        ((same && part >= 0.7) || all >= 0.85).then_some(all)
+    }
+
+    /// What says that this screen is up, and not `other`: its heading, else an element only it has
+    fn sign(&self, other: Option<&Screen>) -> Option<String> {
+        if !self.heading().is_empty() {
+            return Some(format!("heading:{}", self.title));
+        }
+        let own = |k: &&String| !k.contains('#') && other.is_none_or(|o| !o.keys.contains(*k));
+        let (role, label) = self.keys.iter().find(own)?.split_once(' ')?;
+        Some(format!("{}:{label}", role.trim_end_matches('*')))
+    }
+}
+
 impl Map {
     pub fn load(path: &Path) -> Result<Map> {
-        let t = std::fs::read_to_string(path).with_context(|| format!("map: {}", path.display()))?;
-        serde_json::from_str(&t).with_context(|| format!("map: {}", path.display()))
+        let read = || -> Result<Map> { Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?) };
+        let mut m = read().with_context(|| format!("map: {}", path.display()))?;
+        // (an older map has a # per digit)
+        for s in &mut m.screens {
+            s.keys = s.keys.iter().map(|k| digits(k)).collect();
+        }
+        Ok(m)
     }
 
     /// Written beside and moved into place: a walk stopped meanwhile leaves the last one whole
@@ -274,19 +367,14 @@ impl Map {
         std::fs::write(&tmp, serde_json::to_string_pretty(self)? + "\n").and_then(|()| std::fs::rename(&tmp, path)).with_context(|| format!("map: {}", path.display()))
     }
 
-    /// The screen this is, if it was seen before. One title: most of the smaller set is in the other (a list
-    /// scrolled, still loading, or another item's page); else nearly everything is the same.
+    /// The screen this is, if it was seen before
     fn known(&self, s: &Snapshot) -> Option<usize> {
-        let (t, k) = (digits(title(s)), keys(s));
-        let of = |x: &Screen| {
-            let (both, less) = (x.keys.intersection(&k).count() as f64, x.keys.len().min(k.len()).max(1));
-            let mut titles = x.keys.iter().filter_map(|h| h.strip_prefix("heading ")).peekable();
-            // (without a title, a few elements say too little: an empty page has a back button too)
-            let same = if t.is_empty() { titles.peek().is_none() && less > 4 } else { titles.any(|h| h == t.as_str()) };
-            let (part, all) = (both / less as f64, both / x.keys.union(&k).count().max(1) as f64);
-            ((same && part >= 0.7) || all >= 0.85).then_some(all)
-        };
-        self.screens.iter().enumerate().filter_map(|(i, x)| Some((i, of(x)?))).max_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
+        self.like(&digits(title(s)), &keys(s))
+    }
+
+    /// The screen most like one with the heading `t` and the keys `k`
+    fn like(&self, t: &str, k: &BTreeSet<String>) -> Option<usize> {
+        self.screens.iter().enumerate().filter_map(|(i, x)| Some((i, x.likeness(t, k)?))).max_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
     }
 
     fn index(&self, id: &str) -> Option<usize> {
@@ -331,10 +419,63 @@ impl Map {
         screens.min_by_key(Vec::len).or_else(|| taps.min_by_key(Vec::len)).or_else(|| broken.min_by_key(Vec::len)).with_context(|| format!("no way to {name:?} in the map of {} (x86sim walk show lists its screens)", self.app))
     }
 
-    /// A route as a flow: the app from its start, then its taps
-    pub fn flow(&self, name: &str, route: &[(usize, usize)]) -> Flow {
-        let steps = route.iter().map(|(s, c)| &self.screens[*s].controls[*c]).flat_map(|c| c.below.then(|| json!({"scroll_to": c.target})).into_iter().chain([json!({"tap": c.target})])).collect();
-        Flow { name: name.into(), setup: Setup { app: Some(self.app.clone()), ..Default::default() }, steps, ..Default::default() }
+    /// A route as a flow: the app from its start, then its taps, with the forms on the way filled in from `inputs`
+    pub fn flow(&self, name: &str, route: &[(usize, usize)], inputs: &[(String, String)]) -> Result<Flow> {
+        let mut steps = vec![];
+        for (i, (s, c)) in route.iter().enumerate() {
+            let screen = &self.screens[*s];
+            let new = i == 0 || route[i - 1].0 != *s;
+            let fields = screen.controls.iter().filter(|c| new && c.result == Outcome::Filled).map(|f| {
+                let text = input(inputs, &f.target).with_context(|| format!("the way goes through the form {:?}: --inputs with a text for {}", screen.title, f.target))?;
+                Ok(json!({"target": f.target, "text": text}))
+            });
+            let fields = fields.collect::<Result<Vec<_>>>()?;
+            if !fields.is_empty() {
+                steps.push(json!({"fill": {"fields": fields}}));
+            }
+            let c = &screen.controls[*c];
+            steps.extend(c.below.then(|| json!({"scroll_to": c.target})));
+            steps.push(json!({"tap": c.target}));
+        }
+        Ok(Flow { name: name.into(), setup: Setup { app: Some(self.app.clone()), ..Default::default() }, steps, ..Default::default() })
+    }
+
+    /// A flow per screen: the shortest way there, then a check that it is up. By the screens' ids
+    pub fn tests(&self, inputs: &[(String, String)]) -> Result<Vec<(&str, Flow)>> {
+        let mut out = vec![];
+        for (i, s) in self.screens.iter().enumerate() {
+            let Some(way) = self.way(0, i) else { continue };
+            let Some(sign) = s.sign(way.last().map(|w| &self.screens[w.0])) else { continue };
+            let mut f = self.flow(&s.title, &way, inputs)?;
+            f.steps.push(json!({"expect": {"target": sign, "timeout": 5}}));
+            out.push((s.id.as_str(), f));
+        }
+        Ok(out)
+    }
+
+    /// What is different in `new`, another build's map, a line each: screens and controls gone (-) and new (+), controls
+    /// that lead elsewhere (~)
+    pub fn diff(&self, new: &Map) -> Vec<String> {
+        // (old, new) screens that are the same
+        let pairs: Vec<(usize, usize)> = new.screens.iter().enumerate().filter_map(|(n, s)| Some((self.like(&s.heading(), &s.keys)?, n))).collect();
+        let name = |s: &Screen| format!("screen {:?}", s.title);
+        let gone = self.screens.iter().enumerate().filter(|(i, _)| !pairs.iter().any(|p| p.0 == *i)).map(|(_, s)| format!("- {}", name(s)));
+        let come = new.screens.iter().enumerate().filter(|(i, _)| !pairs.iter().any(|p| p.1 == *i)).map(|(_, s)| format!("+ {}", name(s)));
+        let mut out: Vec<String> = gone.chain(come).collect();
+        for (o, n) in &pairs {
+            let (a, b) = (&self.screens[*o], &new.screens[*n]);
+            let of = |s: &Screen| s.controls.iter().map(|c| digits(&c.target)).collect::<BTreeSet<_>>();
+            out.extend(of(a).difference(&of(b)).map(|c| format!("- {c} on {}", name(a))));
+            out.extend(of(b).difference(&of(a)).map(|c| format!("+ {c} on {}", name(a))));
+            for (x, y) in a.controls.iter().filter_map(|x| Some((x, b.controls.iter().find(|y| y.target == x.target)?))) {
+                let (Outcome::Screen(p), Outcome::Screen(q)) = (&x.result, &y.result) else { continue };
+                let (Some(p), Some(q)) = (self.index(p), new.index(q)) else { continue };
+                if !pairs.contains(&(p, q)) {
+                    out.push(format!("~ {} on {}: led to {:?}, now to {:?}", x.target, name(a), self.screens[p].title, new.screens[q].title));
+                }
+            }
+        }
+        out
     }
 
     pub fn crashes(&self) -> Vec<(usize, usize, &str)> {
@@ -346,10 +487,15 @@ impl Map {
         self.screens.iter().flat_map(|s| &s.controls).filter(|c| of(&c.result)).count()
     }
 
+    /// Every control was tried or left alone
+    pub fn finished(&self) -> bool {
+        self.count(|o| matches!(o, Outcome::Todo | Outcome::Failed(_))) == 0
+    }
+
     /// One line: what was found and what is left
     pub fn summary(&self) -> String {
         let n = |of: fn(&Outcome) -> bool| self.count(of);
-        let (todo, skipped, failed) = (n(|o| *o == Outcome::Todo), n(|o| matches!(o, Outcome::Skipped(_))), n(|o| matches!(o, Outcome::Failed(_))));
+        let (todo, skipped, failed) = (n(|o| *o == Outcome::Todo), n(|o| matches!(o, Outcome::Skipped(_) | Outcome::Filled)), n(|o| matches!(o, Outcome::Failed(_))));
         let all: usize = self.screens.iter().map(|s| s.controls.len()).sum();
         let more = |n: usize, what: &str| if n > 0 { format!(", {n} {what}") } else { String::new() };
         let (ends, broken) = (more(self.screens.iter().filter(|s| s.dead_end).count(), "dead end(s)"), more(self.broken.len(), "broken rule(s)"));
@@ -366,6 +512,7 @@ impl Map {
                     Outcome::Screen(id) if *id == s.id => "stays".into(),
                     Outcome::Screen(id) => format!("{id} \"{}\"", self.index(id).map_or("", |i| &self.screens[i].title)),
                     Outcome::App(a) => format!("app {a}"),
+                    Outcome::Filled => "filled in".into(),
                     Outcome::Crash(r) => format!("CRASH {r}"),
                     Outcome::Skipped(w) => format!("left alone: {w}"),
                     Outcome::Failed(w) => format!("not reached: {w}"),
@@ -443,6 +590,12 @@ impl Walk<'_> {
 
     /// A tap on a control of screen `on`
     fn tap(&mut self, on: usize, c: &Control) -> Result<Snapshot> {
+        let back = self.map.screens[on].back.as_ref().is_some_and(|b| b.target == c.target);
+        let fields = self.map.screens[on].controls.iter().filter(|f| !back && f.result == Outcome::Filled);
+        let fields: Vec<_> = fields.filter_map(|f| Some((f.target.clone(), input(&self.lim.inputs, &f.target)?.to_string()))).collect();
+        if !fields.is_empty() {
+            self.app.fill(&fields)?;
+        }
         let s = self.app.tap(c)?;
         self.rules(Some((on, c)));
         Ok(s)
@@ -468,7 +621,7 @@ impl Walk<'_> {
         let s = &self.map.screens[s];
         let stays = |c: &Control| match &c.result {
             Outcome::Screen(id) => *id == s.id,
-            Outcome::App(_) | Outcome::Crash(_) => true,
+            Outcome::App(_) | Outcome::Crash(_) | Outcome::Filled => true,
             Outcome::Skipped(w) => matches!(w.as_str(), "disabled" | "not a button"),
             Outcome::Todo | Outcome::Failed(_) => false,
         };
@@ -530,7 +683,8 @@ impl Walk<'_> {
         for e in parts(s).filter(|e| !matches!(e.role.as_str(), "text" | "heading" | "image" | "webview" | "list") && (e.role != "element" || row(e)) && !is_back(e)) {
             let Some(target) = target(e).filter(|t| !to.controls.iter().any(|c| c.target == *t)) else { continue };
             let many = || (to.controls.len() >= self.lim.controls).then(|| format!("over {} on one screen", self.lim.controls));
-            let result = skip(e, self.lim).or_else(many).map_or(Outcome::Todo, Outcome::Skipped);
+            let field = matches!(e.role.as_str(), "textfield" | "securefield" | "searchfield") && e.enabled && !e.web && input(&self.lim.inputs, &target).is_some();
+            let result = if field { Outcome::Filled } else { skip(e, self.lim).or_else(many).map_or(Outcome::Todo, Outcome::Skipped) };
             to.controls.push(Control { target, below, result });
         }
     }
@@ -617,6 +771,10 @@ impl Walk<'_> {
                 r => serde_json::to_string(r)?,
             };
             say(&format!("{} \"{}\"  {} -> {to}", w.map.screens[s].id, w.map.screens[s].title, ctl.target));
+            // a switch goes back to where it was
+            if ctl.target.starts_with("switch:") && at == Some(s) {
+                let _ = w.tap(s, &ctl);
+            }
             w.map.screens[s].controls[c].result = result;
             for b in &w.map.broken[told..] {
                 say(&format!("  rule {:?} is broken: {}", b.rule, b.what.lines().next().unwrap_or("")));
@@ -705,6 +863,10 @@ mod tests {
                 None => Ok(Snapshot { front: vec![to.trim_start_matches("app:").into()], ..Default::default() }),
             }
         }
+        fn fill(&mut self, fields: &[(String, String)]) -> Result<()> {
+            self.taps.extend(fields.iter().map(|(f, t)| format!("{f}={t}")));
+            Ok(())
+        }
         fn scroll(&mut self) -> Result<Snapshot> {
             Ok(self.screen())
         }
@@ -742,7 +904,7 @@ mod tests {
         // two stories, one screen; its crash once, with the shortest way there as a flow
         assert_eq!(result(&m, "News", "button:Story 2"), result(&m, "News", "button:Story 1"));
         assert_eq!(app.crashes, 1);
-        let f = m.flow("x", &m.route("share").unwrap());
+        let f = m.flow("x", &m.route("share").unwrap(), &[]).unwrap();
         assert_eq!(f.steps, [json!({"tap": "button:News"}), json!({"tap": "button:Story 1"}), json!({"tap": "button:Share"})]);
         assert_eq!(f.setup.app.as_deref(), Some("com.fake"));
         assert_eq!(m.route("About").unwrap().len(), 2);
@@ -760,13 +922,60 @@ mod tests {
         assert_eq!(r.iter().map(|r| r.status.as_str()).collect::<Vec<_>>(), ["broken", "broken", "held"]);
         // each where it showed first, and the walk went on
         assert_eq!(m.broken.iter().map(|b| (b.rule.as_str(), b.control.as_deref().unwrap())).collect::<Vec<_>>(), [("no trap", "button:Trap"), ("no story", "button:Story 1")]);
-        assert_eq!(m.flow("x", &m.route("no story").unwrap()).steps, [json!({"tap": "button:News"}), json!({"tap": "button:Story 1"})]);
+        assert_eq!(m.flow("x", &m.route("no story").unwrap(), &[]).unwrap().steps, [json!({"tap": "button:News"}), json!({"tap": "button:Story 1"})]);
         assert_eq!(m.count(|o| *o == Outcome::Todo), 0);
         // a back button, a tab or a swipe is a way out
         assert_eq!(m.screens.iter().filter(|s| s.dead_end).map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Trap"]);
         let back = |t: &str| m.screens.iter().find(|s| s.title == t).unwrap().back.as_ref().map(|b| b.target.as_str());
         assert_eq!((back("Sheet"), back("Story"), back("Me")), (Some("pull down"), Some("button:Back"), None));
         assert!(m.text().contains("BROKEN no story") && m.text().contains("DEAD END") && m.mermaid().contains("Trap (dead end)"));
+    }
+
+    #[test]
+    fn fills_forms_and_flips_switches_when_told() {
+        let lim = Limits { inputs: vec![("email".into(), "a@b.c".into())], switches: true, ..Default::default() };
+        let (mut m, mut app) = (Map { app: "com.fake".into(), ..Default::default() }, Fake::new());
+        app.screens[0].1.push(("button", "Account", "Account"));
+        app.screens.push(("Account", vec![("button", "Back", "Home"), ("textfield", "Email", ""), ("textfield", "Nickname", ""), ("button", "Log in", "Orders")]));
+        app.screens.push(("Orders", vec![("button", "Back", "Home"), ("text", "Order 12", "")]));
+        walked(&mut m, &mut app, &lim);
+        assert_eq!((result(&m, "Account", "textfield:Email"), result(&m, "Account", "button:Log in")), (Outcome::Filled, Outcome::Screen(m.screens.last().unwrap().id.clone())));
+        assert!(matches!(result(&m, "Account", "textfield:Nickname"), Outcome::Skipped(_)));
+        assert!(app.taps.windows(2).any(|t| t == ["textfield:Email=a@b.c", "button:Log in"]) && !app.taps.windows(2).any(|t| t == ["textfield:Email=a@b.c", "button:Back"]), "{:?}", app.taps);
+        assert_eq!(app.taps.iter().filter(|t| *t == "switch:Wi-Fi").count() % 2, 0, "flipped back");
+        assert!(!serde_json::to_string(&m).unwrap().contains("a@b.c"), "what is typed is not in the map");
+        // the way through a form needs its texts
+        assert!(m.flow("x", &m.route("Orders").unwrap(), &[]).is_err());
+        let tests = m.tests(&lim.inputs).unwrap();
+        assert_eq!(tests.len(), m.screens.len());
+        let steps = &tests.iter().find(|t| t.1.name == "Orders").unwrap().1.steps;
+        assert_eq!(steps[1..], [json!({"fill": {"fields": [{"target": "textfield:Email", "text": "a@b.c"}]}}), json!({"tap": "button:Log in"}), json!({"expect": {"target": "heading:Orders", "timeout": 5}})]);
+    }
+
+    #[test]
+    fn compares_two_builds() {
+        let map = |change: fn(&mut Fake)| {
+            let (mut m, mut app) = (Map { app: "com.fake".into(), ..Default::default() }, Fake::new());
+            change(&mut app);
+            walked(&mut m, &mut app, &Limits::default());
+            m
+        };
+        let old = map(|_| {});
+        assert!(old.diff(&map(|_| {})).is_empty());
+        // About is gone from Me, which has a new page; a News row leads home
+        let new = map(|a| {
+            a.screens[1].1[2] = ("button", "Terms", "Terms");
+            a.screens.push(("Terms", vec![("button", "Back", "Me"), ("text", "All of them", "")]));
+            a.screens[2].1[2] = ("button", "Story 2", "Home");
+        });
+        assert_eq!(old.diff(&new), ["- screen \"About\"", "+ screen \"Terms\"", "- button:About on screen \"Me\"", "+ button:Terms on screen \"Me\"", "~ button:Story 2 on screen \"News\": led to \"Story\", now to \"Home\""]);
+    }
+
+    #[test]
+    fn numbers_are_alike() {
+        for (a, b) in [("$1,205.50 left", "$# left"), ("Note 12", "Note #"), ("3 of 10.", "# of #."), ("####-##", "#-#")] {
+            assert_eq!(digits(a), b);
+        }
     }
 
     #[test]
