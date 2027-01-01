@@ -153,6 +153,9 @@ Agents (read the screen as text, act on elements; same core as the MCP server's 
                        --junit: JUnit XML). shrink: the fewest steps that still fail the same way (ddmin, every try
                        from the setup's state; --check CMD: its exit 0 says a try still fails), written to OUT or
                        FILE.min.toml (docs/AGENT-TOOLS.md "Flows")
+  flow run FLOW.yaml|FOLDER [-e NAME=VALUE]... [--include-tags T,...] [--exclude-tags T,...] [--junit F] [--json]
+                       Maestro's tests (maestro.dev) as they are, without Maestro: one, or a folder's as its config.yaml
+                       says (docs/reference/TESTING.md "Maestro flows")
   flow record start [--app BUNDLEID] | flow record stop OUT | flow record status
                        record the phone: each agent command and MCP action that succeeds on it becomes a step; stop
                        writes the flow to OUT (.toml or .json). A bare name for FILE or OUT (login) is a flow kept in

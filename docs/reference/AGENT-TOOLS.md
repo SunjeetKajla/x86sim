@@ -224,6 +224,8 @@ x86sim --phone qa flow run login                      # a kept flow, by its name
 
 The MCP tools are `flow_run` (a `file`, or the flow inline as `flow`), `flow_shrink` and `flow_record`.
 
+`flow run` and `flow_run` also take [Maestro flows](TESTING.md#maestro-flows) (`.yaml`, or a folder of them).
+
 ### Walking an app
 
 `x86sim walk` goes through an app by itself and writes the map of its screens (`tools/launcher/core/src/walk.rs`). No

@@ -95,3 +95,4 @@ cms = { version = "0.2", default-features = false, features = ["std"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 md-5 = { version = "0.10", default-features = false }
 lzfse = "0.2"
+yaml-rust2 = { version = "0.13.2", default-features = false }
