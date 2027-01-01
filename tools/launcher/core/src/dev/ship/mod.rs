@@ -180,20 +180,22 @@ fn module_name(exe: &str) -> String {
     }
 }
 
-/// Step 5: Metadata.appintents for the app and each extension from swift-build's .swiftconstvalues
-fn app_intents(d: &Path, app: &Path, env: &std::collections::HashMap<String, String>) -> Result<()> {
+/// Step 5: Metadata.appintents for each of BUNDLES from the .swiftconstvalues Swift Build left in the package D for
+/// them (CONF: its configuration's dir, Release-iphoneos). Lines to print
+pub fn app_intents(d: &Path, conf: &str, bundles: &[PathBuf], sdk_root: &Path, env: &std::collections::HashMap<String, String>) -> Result<Vec<String>> {
     let ssu = ssu_resources(env);
-    let sdk_root = super::sdk_path(&super::sdk_bundle(), "iPhoneOS");
     let inter = d.join(".build/out/Intermediates.noindex");
+    let mut lines = vec![];
     let mut all = files(&inter);
     // the order find | sort gave (it orders the enums in the metadata)
     all.sort_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
-    for b in stamp::bundles(app) {
+    for b in bundles {
         let info = dict(&b.join("Info.plist"))?;
         let s = |k: &str| info.get(k).and_then(plist::Value::as_string).unwrap_or_default().to_string();
         let exe = s("CFBundleExecutable");
-        let tail = format!("/Release-iphoneos/{exe}-t.build/Objects-normal/arm64/");
-        let consts: Vec<PathBuf> = all.iter().filter(|p| p.extension().is_some_and(|e| e == "swiftconstvalues") && p.to_string_lossy().contains(&tail)).cloned().collect();
+        // (a library target's folder, which xtool links the app from, or an executable product's)
+        let tails = ["t", "p"].map(|k| format!("/{conf}/{exe}-{k}.build/Objects-normal/arm64/"));
+        let consts: Vec<PathBuf> = all.iter().filter(|p| p.extension().is_some_and(|e| e == "swiftconstvalues") && tails.iter().any(|t| p.to_string_lossy().contains(t))).cloned().collect();
         let xcbuild = s("DTXcodeBuild");
         let o = appintents::Opts {
             module_name: module_name(&exe),
@@ -201,7 +203,7 @@ fn app_intents(d: &Path, app: &Path, env: &std::collections::HashMap<String, Str
             output: b.clone(),
             const_values: consts,
             binary_file: Some(b.join(&exe)),
-            sdk_root: Some(sdk_root.clone()),
+            sdk_root: Some(sdk_root.to_path_buf()),
             xcode_version: if xcbuild.is_empty() { "27A266a".into() } else { xcbuild },
             ssu_resources: ssu.clone(),
             timestamp: Some(
@@ -210,9 +212,9 @@ fn app_intents(d: &Path, app: &Path, env: &std::collections::HashMap<String, Str
             platform_family: "iOS".into(),
             ..Default::default()
         };
-        appintents::run(&o)?.iter().for_each(|l| println!("{l}"));
+        lines.extend(appintents::run(&o)?);
     }
-    Ok(())
+    Ok(lines)
 }
 
 /// dsymutil on each binary that has DWARF (when the build kept no .dSYM and DSYMS_DIR is unset), run in the project
@@ -358,7 +360,7 @@ fn ship(d: &Path, a: &Args) -> Result<i32> {
     stamp::frameworks(&app)?.iter().for_each(|l| println!("{l}"));
 
     println!("== 5. App Intents metadata");
-    app_intents(d, &app, &env)?;
+    app_intents(d, "Release-iphoneos", &stamp::bundles(&app), &super::sdk_path(&super::sdk_bundle(), "iPhoneOS"), &env)?.iter().for_each(|l| println!("{l}"));
 
     println!("== 6. Distribution identity and signature");
     let sign_dir = d.join("xtool/ship-signing");
