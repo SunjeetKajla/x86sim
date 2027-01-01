@@ -1701,7 +1701,7 @@ static void fastdispatch_trim() {
 // The translator's own heap (glibc's, in every guest process) keeps what was freed: a daemon's start leaves 0.5-0.9 MB of
 // it. An idle process gives it back once after it did something (kHeapTrimCpu ms of CPU since the last time).
 static void heap_trim(double cpu_ms) {
-    constexpr double kHeapTrimCpu = 50;
+    constexpr double kHeapTrimCpu = 10;  // (with 50, small services never got there again: 10 MB a phone)
     static double trimmed_at = 0;
     if (cpu_ms - trimmed_at < kHeapTrimCpu) return;
     malloc_trim(0);
