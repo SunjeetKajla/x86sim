@@ -13,19 +13,22 @@ use crate::{go, hub};
 use dioxus::prelude::*;
 use serde_json::{json, Value};
 
-/// A step: one card, its title (done or to do, its number) on top, its rows under it
+/// A step: a section whose title says done or to do and its number, its rows beside it
 #[component]
 fn Step(n: u32, #[props(into)] title: String, done: bool, #[props(default)] list: bool, children: Element) -> Element {
     let hid = use_id("step");
     rsx! {
-        section { class: "card mb-4", "aria-labelledby": "{hid}",
-            h2 { id: "{hid}", class: "flex items-center gap-2 rounded-t-xl border-b bg-zinc-50/70 px-4 py-2.5 text-sm font-semibold dark:bg-zinc-950/30",
-                if done { Icon { name: "circle-check", class: "size-4 text-green-600 dark:text-green-500" } } else { Icon { name: "circle", class: "size-4 text-zinc-600 dark:text-zinc-400" } }
-                span { class: "tabular-nums text-zinc-600 dark:text-zinc-400", "{n}." }
-                "{title}"
-                span { class: "sr-only", if done { ", done" } else { ", to do" } }
+        section { class: SECTION, "aria-labelledby": "{hid}",
+            div { class: SECTION_HEAD,
+                h2 { id: "{hid}", class: "flex items-start gap-2 text-sm font-semibold lg:text-base",
+                    span { class: "flex h-[1lh] shrink-0 items-center",
+                        if done { Icon { name: "circle-check", class: "size-4 text-green-600 dark:text-green-500" } } else { Icon { name: "circle", class: "size-4 text-zinc-600 dark:text-zinc-400" } }
+                    }
+                    span { span { class: "tabular-nums", "{n}. " } "{title}" }
+                    span { class: "sr-only", if done { ", done" } else { ", to do" } }
+                }
             }
-            if list { ul { class: "divide-y", role: "list", {children} } } else { div { class: "divide-y", {children} } }
+            if list { ul { class: "card divide-y", role: "list", {children} } } else { div { class: "card divide-y", {children} } }
         }
     }
 }
@@ -102,7 +105,7 @@ pub fn Setup() -> Element {
                         for c in cs {
                             {
                                 let level = c["level"].as_str().unwrap_or("").to_string();
-                                let (icon, tone, word) = match level.as_str() { "ok" => ("circle-check", "success", "Ready"), "warn" => ("triangle-exclamation-point", "warning", "Optional"), _ => ("circle-exclamation-point", "error", "Needed") };
+                                let (icon, tone, word) = match level.as_str() { "ok" => ("circle-check", "quiet", "Ready"), "warn" => ("triangle-exclamation-point", "warning", "Optional"), _ => ("circle-exclamation-point", "error", "Needed") };
                                 rsx! { Row { key: "{c[\"name\"].as_str().unwrap_or(\"\")}", item: true, icon, title: c["name"].as_str().unwrap_or("").to_string(), detail: c["detail"].as_str().unwrap_or("").to_string(),
                                     trailing: rsx! { Badge { tone, tip: c["fix"].as_str().unwrap_or("").to_string(), "{word}" } } } }
                             }

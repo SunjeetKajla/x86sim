@@ -132,7 +132,7 @@ them use it. **[Sharing →](docs/SHARING.md)**
 
 ## Every device
 
-<img src="docs/screens/devices.webp" alt="x86Sim's Devices page with a MacBook Air, iPhones, an iPad, watches, TVs and a Vision Pro" width="100%">
+<img src="docs/screens/devices.webp" alt="x86Sim's Devices page: an Apple Watch, an iPhone, an iPhone Duo and a MacBook Air with their live screens, and the devices that are off below them" width="100%">
 
 | Simulators | Models |
 |---|---|

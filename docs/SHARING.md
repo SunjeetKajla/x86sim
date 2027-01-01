@@ -3,7 +3,7 @@
 The hub is a web page, so any device can be opened from any browser: a teammate's laptop, a client's phone, your own
 tablet. The screen is live, with sound, touch, mouse and keyboard.
 
-<img src="screens/share.webp" alt="An x86Sim iPhone opened in a phone-sized browser window through a share link" width="100%">
+<img src="screens/share.webp" alt="An x86Sim iPhone opened through a share link, in a browser on a computer and on a phone" width="100%">
 
 ## Send a link
 

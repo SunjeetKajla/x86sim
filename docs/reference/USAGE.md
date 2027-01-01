@@ -16,11 +16,12 @@ window is a Chromium-family browser's (`--app`, a profile of its own in `~/.loca
 of chromium, google-chrome, brave, edge, vivaldi, helium, or `X86SIM_BROWSER`), so the browser keeps none of its shortcuts
 there: Ctrl+W, Ctrl+T, F5, F11 and the like reach the device. Without one the page opens in the default browser.
 The same page works from any browser (`http://127.0.0.1:7380`), over SSH port forwarding, and through a share link.
-Its pages:
+The sidebar lists the running devices under Devices, so a screen is one click away from any page. Its pages:
 
-- **Devices**: search, device type and sort over every device, then one row per device in groups: each pool, Standalone
-  (running, in no pool) and Offline (off, in no pool). A row has the device's state, model and OS, memory, CPU and GPU
-  while it runs, Open, Start or Stop, and a ⋯ menu to restart, pause or resume, park or keep, open it in a window of
+- **Devices**: search, device type and sort over every device, then the devices in groups: each pool, Running
+  (called Standalone beside pools) and Offline (off, in no pool). A running device shows its live screen (renewed every
+  2 s while you can see it), model and OS, memory, CPU and uptime; one that is off is a line. A click anywhere on a
+  device opens it. It has Start or Stop, and a ⋯ menu to restart, pause or resume, park or keep, open it in a window of
   its own, rename, clone, erase or remove it. Drop an .app, .ipa or .xcarchive on a running device's row to install
   it. **Running** keeps to the devices that are on; **Table** shows every device as one table instead of the groups
   (state, model, memory, CPU, OS and uptime as the width allows; a pool's member keeps to Open there, its pool's
@@ -32,7 +33,9 @@ Its pages:
   **Reattach** where Detach was; closing the window also brings the screen back. In a low window
   the buttons go into columns beside each other. Not offered on a phone or tablet, or
   below 640 px.
-  Its Simulate section sets appearance, text size, Increase Contrast, fidelity and the hardware keyboard, and erases
+  Beside the screen are its memory, CPU and uptime, then three tabs: **Inspect** (logs, network, accessibility, Web
+  Inspector, performance), **Device** (features, GPU, simulate, location, limits, advanced, pairing) and **This browser**
+  (share, sound and stream, keyboard and mouse). Simulate sets appearance, text size, Increase Contrast, fidelity and the hardware keyboard, and erases
   or clones the device. Location sets the simulated location (as `x86sim location`): a place (latitude, longitude, or a
   map link with it), one of Apple's scenarios, or a route between places at a speed. Further folds hold Share, Web
   Inspector, Network (an app's requests), Accessibility, a CPU profile, sound and the stream's quality; Advanced has

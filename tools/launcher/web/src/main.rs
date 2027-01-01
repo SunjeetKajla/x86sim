@@ -272,9 +272,9 @@ fn Shell() -> Element {
         div { class: "flex h-full",
             if owner {
                 aside { id: "pages", "aria-label": "x86Sim",
-                    class: "fixed inset-y-0 left-0 z-40 flex w-56 shrink-0 flex-col border-r bg-zinc-50 text-zinc-700 motion-safe:transition-[transform,visibility] lg:visible lg:relative lg:translate-x-0 lg:shadow-none dark:bg-zinc-900 dark:text-zinc-300 {drawer}",
+                    class: "fixed inset-y-0 left-0 z-40 flex w-56 shrink-0 flex-col bg-zinc-100 text-zinc-700 motion-safe:transition-[transform,visibility] lg:visible lg:relative lg:translate-x-0 lg:shadow-none dark:bg-zinc-900 dark:text-zinc-300 {drawer}",
                     onkeydown: move |e| if e.key() == Key::Escape && nav() { e.stop_propagation(); close_nav(true) },
-                    div { class: "flex h-12 items-center gap-2 px-4",
+                    div { class: "flex h-14 items-center gap-2.5 px-4.5",
                         img { src: "icon.png", alt: "", width: "20", height: "20", class: "size-5 rounded" }
                         span { class: "font-semibold text-zinc-950 dark:text-zinc-50", "x86Sim" }
                         div { class: "grow" }
@@ -288,12 +288,12 @@ fn Shell() -> Element {
                     }
                     nav { "aria-label": "Pages", class: "flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-2",
                         for (target, label, icon) in pages()[..4].iter().cloned() {
-                            NavLink { key: "{label}", target, label, icon, onpick: move |_| close_nav(false) }
+                            NavLink { key: "{label}", target: target.clone(), label, icon, onpick: move |_| close_nav(false) }
+                            if target == (Route::Devices {}) { RunningLinks { onpick: move |_| close_nav(false) } }
                         }
-                        div { class: "grow" }
-                        div { class: "my-1.5 border-t border-zinc-200/80 dark:border-zinc-800", "aria-hidden": "true" }
+                        div { class: "min-h-4 grow" }
                         // links to the hub or a device: the one place for them besides a device's own panel
-                        button { class: "flex h-8 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-left text-sm motion-safe:transition-[color,background-color] hover:bg-zinc-200/60 hover:text-zinc-950 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-50",
+                        button { class: "flex h-8 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-left text-sm motion-safe:transition-[color,background-color] hover:bg-zinc-200/70 hover:text-zinc-950 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-50",
                             r#type: "button", "aria-haspopup": "dialog", "data-share": "1",
                             onclick: move |_| { close_nav(false); let mut s = h.share; s.set(Some(if let Route::Phone { id } = current() { Some(id) } else { None })); },
                             Icon { name: "share-2", class: "size-4" }
@@ -380,13 +380,48 @@ fn pages() -> [(Route, &'static str, &'static str); 6] {
     ]
 }
 
+const NAV_ON: &str = "bg-white font-medium text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-zinc-50";
+const NAV_OFF: &str = "hover:bg-zinc-200/70 hover:text-zinc-950 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-50";
+
+/// The devices that are on, under Devices: from any page to a screen, and from one screen to the next
+#[component]
+fn RunningLinks(onpick: EventHandler<()>) -> Element {
+    let h = hub();
+    let route = use_route::<Route>();
+    // (names and states: not rendered again for each poll's new memory and CPU)
+    let live = use_memo(move || {
+        let mut l: Vec<(String, String, String)> = h.phones.read().iter().filter(|p| p.live()).map(|p| (p.id.clone(), p.name.clone(), p.shown_state())).collect();
+        l.sort_by_key(|p| p.1.to_lowercase());
+        l
+    });
+    let live = live.read().clone();
+    if live.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        ul { class: "mb-1 flex flex-col gap-0.5", role: "list", "aria-label": "Running devices",
+            for (id, name, state) in live {
+                li { key: "{id}",
+                    Link { to: Route::phone(&id), onclick: move |_| onpick.call(()),
+                        class: if route == Route::phone(&id) { "flex h-8 items-center gap-2.5 rounded-lg ps-9 pe-2.5 text-sm {NAV_ON}" } else { "flex h-8 items-center gap-2.5 rounded-lg ps-9 pe-2.5 text-sm motion-safe:transition-[color,background-color] {NAV_OFF}" },
+                        "aria-label": "{name}, {fmt::state_label(&state)}",
+                        span { class: "min-w-0 flex-1 truncate", "{name}" }
+                        Dot { state }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn NavLink(target: Route, label: &'static str, icon: &'static str, onpick: EventHandler<()>) -> Element {
     let h = hub();
     let route = use_route::<Route>();
     let to = target;
-    // Devices stays marked on a device's page
-    let on = route == to.clone() || (matches!(to, Route::Devices {}) && matches!(route, Route::Phone { .. } | Route::Elsewhere { .. }));
+    // Devices stays marked on the page of a device that has no link of its own under it (RunningLinks)
+    let listed = use_memo(use_reactive!(|route| matches!(&route, Route::Phone { id } if h.phone(id).is_some_and(|p| p.live()))));
+    let on = route == to.clone() || (matches!(to, Route::Devices {}) && matches!(route, Route::Phone { .. } | Route::Elsewhere { .. }) && !listed());
     let count = use_memo(move || h.phones.read().len());
     let building = use_memo(move || h.hub.read().as_ref().is_some_and(|s| s.aot.building));
     let (badge, sr) = match to {
@@ -395,7 +430,7 @@ fn NavLink(target: Route, label: &'static str, icon: &'static str, onpick: Event
         _ => (String::new(), String::new()),
     };
     let cls =
-        if on { "bg-white font-medium text-zinc-950 shadow-xs ring-1 ring-zinc-200/80 dark:bg-zinc-800 dark:text-zinc-50 dark:ring-zinc-700/60" } else { "hover:bg-zinc-200/60 hover:text-zinc-950 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-50" };
+        if on { NAV_ON } else { NAV_OFF };
     rsx! {
         Link { to: to.clone(), class: "flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-sm motion-safe:transition-[color,background-color] {cls}",
             // Link marks its own route; Devices is also the current page on a device's page
@@ -442,7 +477,7 @@ fn SidebarFoot() -> Element {
         String::new()
     };
     rsx! {
-        div { class: "flex flex-col gap-2 border-t p-3 text-xs",
+        div { class: "flex flex-col gap-2 px-4.5 pt-2 pb-4 text-xs",
             if u.check && u.phase == "available" { button { class: "btn sm", r#type: "button", onclick: move |_| act("download"), Icon { name: "download" } "Update to {tag}" } }
             if u.phase == "downloading" { div { class: "flex flex-col gap-1", span { "Downloading {tag} · {pct}%" } Bar { value: u.progress, label: "Downloading {tag}" } } }
             if u.phase == "ready" {
@@ -452,7 +487,6 @@ fn SidebarFoot() -> Element {
             }
             if !aot_line.is_empty() { span { class: "text-zinc-600 dark:text-zinc-400", "{aot_line}" } }
             span { class: "flex items-center gap-2 text-zinc-600 dark:text-zinc-400",
-                Dot { state: if s.running > 0 { "running" } else { "off" } }
                 if s.running > 0 { "{s.running} running · {fmt::mem(s.memory_mb)}" } else { "Nothing running" }
             }
         }

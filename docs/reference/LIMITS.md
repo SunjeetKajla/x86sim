@@ -56,7 +56,7 @@ the device's next start.
 | | `X86SIM_IO_DEV` | the device under the checkout (`df`) | The block device the two I/O limits name |
 
 Set them with `x86sim limits device NAME cpu_quota=400% mem_max=6G` (empty value: the default), the MCP `sim_limits`
-tool, or the device page's **Limits** fold in the web hub. A variable in the environment of the process that boots the
+tool, or **Limits** in the device page's Device tab in the web hub. A variable in the environment of the process that boots the
 device wins over the device's setting.
 
 The disk caps also apply to a running phone's page faults. While the host keeps its page cache, those are few; when

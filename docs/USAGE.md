@@ -15,7 +15,7 @@ Everything on this page works two ways: with the mouse in the **hub**, and with 
 
 ## The hub
 
-<img src="screens/devices.webp" alt="The hub's Devices page: a MacBook Air, iPhones, iPads, watches, TVs and a Vision Pro in one list" width="100%">
+<img src="screens/devices.webp" alt="The hub's Devices page: an Apple Watch, an iPhone, an iPhone Duo and a MacBook Air with their live screens, and the devices that are off below them" width="100%">
 
 Run x86Sim, or type `x86sim open`, and its window opens. The same page works in any browser at
 `http://127.0.0.1:7380`.
