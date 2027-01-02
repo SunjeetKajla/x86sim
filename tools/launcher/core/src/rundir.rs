@@ -110,20 +110,35 @@ pub fn sockets(st: &Path) -> PathBuf {
     run_dir().join(format!("x86sim-st-{:08x}", crate::key::fnv32(crate::devlife::realpath(st).as_os_str().as_bytes())))
 }
 
-/// A ring file's name for a phone: device-a64 -> x86sim-a64-simfb.ring, device-a64-b -> x86sim-a64-b-simfb.ring
-pub fn ring_name(id: &str) -> String {
-    format!("x86sim-{}-simfb.ring", id.strip_prefix("device-").unwrap_or(id))
+/// A ring file's name for the phone in folder `dev`: device-a64 -> x86sim-a64-simfb.ring, device-a64-b ->
+/// x86sim-a64-b-simfb.ring. In another data folder than the user's own (X86SIM_DATA, a checkout) it holds the folder's
+/// hash too: two phones of the same name drew into one ring, and neither saw its own home screen.
+pub fn ring_name(dev: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let folder = |d: &Path| crate::devlife::realpath(d);
+    let var = folder(dev.parent().unwrap_or(dev));
+    if var == folder(&crate::share::app::data_dir().join("var")) {
+        return short_ring_name(dev);
+    }
+    short_ring_name(dev).replace("-simfb.ring", &format!("-{:08x}-simfb.ring", crate::key::fnv32(var.as_os_str().as_bytes())))
+}
+
+/// The name without the data folder, which every ring had before
+fn short_ring_name(dev: &Path) -> String {
+    let id = dev.file_name().unwrap_or_default().to_string_lossy();
+    format!("x86sim-{}-simfb.ring", id.strip_prefix("device-").unwrap_or(&id))
 }
 
 /// The ring a phone's last boot wrote (its sim.env SIMFB_RING, a Linux path under [`DARLING_VIEW`]), when that is this
 /// phone's own ring (named after it), else `default`. A ring named after another phone is a sim.env copied from it:
-/// passing that on at start had one phone drawing into another's ring.
-pub fn ring_from_env(id: &str, env: &HashMap<String, String>, default: PathBuf) -> PathBuf {
-    let name = ring_name(id);
+/// passing that on at start had one phone drawing into another's ring. A phone that an older version started and that
+/// still runs has a ring without the data folder in its name (a stop removes the file).
+pub fn ring_from_env(dev: &Path, env: &HashMap<String, String>, default: PathBuf) -> PathBuf {
+    let (name, short) = (ring_name(dev), short_ring_name(dev));
     env.get("SIMFB_RING")
         .and_then(|r| r.strip_prefix(DARLING_VIEW))
         .map(PathBuf::from)
-        .filter(|p| p.is_absolute() && p.file_name().is_some_and(|n| n.to_str() == Some(&name)))
+        .filter(|p| p.is_absolute() && p.file_name().is_some_and(|n| n.to_str() == Some(&name) || n.to_str() == Some(&short) && p.exists()))
         .unwrap_or(default)
 }
 
@@ -232,14 +247,27 @@ mod tests {
 
     #[test]
     fn ring_from_sim_env() {
-        let env = |v: &str| HashMap::from([("SIMFB_RING".to_string(), v.to_string())]);
-        let def = PathBuf::from("/run/user/1/x86sim-a64-b-simfb.ring");
-        assert_eq!(ring_name("device-a64-b"), "x86sim-a64-b-simfb.ring");
+        let env = |p: &Path| HashMap::from([("SIMFB_RING".to_string(), format!("{DARLING_VIEW}{}", p.display()))]);
+        let s = scratch("n");
+        // the user's own data folder: the plain name; two others with a phone of the same name: a ring each
+        let own = crate::share::app::data_dir().join("var/device-a64-b");
+        assert_eq!(ring_name(&own), "x86sim-a64-b-simfb.ring");
+        let (a, b) = (s.join("one/var/device-a64-b"), s.join("two/var/device-a64-b"));
+        let name = ring_name(&a);
+        assert!(name.starts_with("x86sim-a64-b-") && name.ends_with("-simfb.ring") && name != ring_name(&b) && name != ring_name(&own));
         // this phone's ring wherever its boot put it
-        assert_eq!(ring_from_env("device-a64-b", &env("/Volumes/SystemRoot/tmp/x86sim-1/x86sim-a64-b-simfb.ring"), def.clone()), PathBuf::from("/tmp/x86sim-1/x86sim-a64-b-simfb.ring"));
+        let def = PathBuf::from("/run/user/1").join(&name);
+        let elsewhere = PathBuf::from("/tmp/x86sim-1").join(&name);
+        assert_eq!(ring_from_env(&a, &env(&elsewhere), def.clone()), elsewhere);
         // another phone's (a copied sim.env), a guest path, or none: the default
-        assert_eq!(ring_from_env("device-a64-b", &env("/Volumes/SystemRoot/run/user/1/x86sim-a64-simfb.ring"), def.clone()), def);
-        assert_eq!(ring_from_env("device-a64-b", &env("/run/user/1/x86sim-a64-b-simfb.ring"), def.clone()), def);
-        assert_eq!(ring_from_env("device-a64-b", &HashMap::new(), def.clone()), def);
+        assert_eq!(ring_from_env(&a, &env(Path::new("/run/user/1/x86sim-a64-simfb.ring")), def.clone()), def);
+        assert_eq!(ring_from_env(&a, &HashMap::from([("SIMFB_RING".to_string(), elsewhere.display().to_string())]), def.clone()), def);
+        assert_eq!(ring_from_env(&a, &HashMap::new(), def.clone()), def);
+        // a phone that an older version started: its ring while it is there
+        let old = s.join("x86sim-a64-b-simfb.ring");
+        assert_eq!(ring_from_env(&a, &env(&old), def.clone()), def);
+        std::fs::write(&old, "").unwrap();
+        assert_eq!(ring_from_env(&a, &env(&old), def), old);
+        std::fs::remove_dir_all(&s).unwrap();
     }
 }

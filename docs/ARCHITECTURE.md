@@ -473,7 +473,8 @@ backboardd loads `SimFramebuffer.framework` from `SIMULATOR_FRAMEBUFFER_FRAMEWOR
 built-in display named `LCD` (QuartzCore treats a main display with any other name as absent), gives CoreAnimation
 IOSurface swapchains and copies each completed present into a shared-memory ring
 ([protocols/SIMFB.md](protocols/SIMFB.md)), written in the user's runtime directory (`$XDG_RUNTIME_DIR`, else
-`/run/user/<uid>`: core `rundir.rs`; `SIMFB_RING` in `sim.env`; one ring per device, `x86sim-a64[-<name>]-simfb.ring`)
+`/run/user/<uid>`: core `rundir.rs`; `SIMFB_RING` in `sim.env`; one ring per device, `x86sim-a64[-<name>]-simfb.ring`,
+with the data folder's hash in it for another folder than the user's own)
 and linked from `/dev/shm`. A device with several integrated screens (the iPhone Duo: the outer `LCD` and the inner
 `LCD-1`) gets one display per screen of its capabilities, each with its own ring, present queue and pacing. Every
 publish wakes Linux readers through a futex on the ring's seq word (ring version 2; version 3 adds the readers'

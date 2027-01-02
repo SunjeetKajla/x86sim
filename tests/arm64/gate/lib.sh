@@ -5,7 +5,7 @@
 X=${X86SIM_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}
 SCR=${X86SIM_SCRATCH:-$HOME/scratch/x86sim}
 DEV=${A64_DEVICE:-$X/var/device-a64}
-export SIMFB_RING_LINUX=${SIMFB_RING_LINUX:-/dev/shm/x86sim-a64-simfb.ring}
+export SIMFB_RING_LINUX=${SIMFB_RING_LINUX:-$(sed -n 's|^SIMFB_RING=/Volumes/SystemRoot||p' "$DEV/sim.env")}
 export SIMHID_SOCKET=${SIMHID_SOCKET:-$DEV/data/simhid.sock} X86SIM_DEVICE=$DEV
 export TESSDATA_PREFIX=${TESSDATA_PREFIX:-$SCR/tessdata}
 LOGB=${A64_DPREFIX:-$SCR/a64prefix}/private/var/tmp/x86sim-a64

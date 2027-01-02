@@ -68,14 +68,13 @@ pub fn renew(dev: &Path) -> Result<()> {
 
 /// `sim.env`: the screen and model as the hub and screenshots read them, the device's UDID, its frame ring
 pub(super) fn write_env(dev: &Path, fw: &Firmware, udid: &str) -> Result<()> {
-    let id = dev.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let env = [
         ("SIMULATOR_MODEL_IDENTIFIER", fw.model_id.to_string()),
         ("SIMULATOR_MAINSCREEN_WIDTH", fw.screen.0.to_string()),
         ("SIMULATOR_MAINSCREEN_HEIGHT", fw.screen.1.to_string()),
         ("SIMULATOR_MAINSCREEN_SCALE", fw.scale.to_string()),
         ("SIMULATOR_UDID", udid.to_string()),
-        ("SIMFB_RING", format!("{}{}", crate::rundir::DARLING_VIEW, crate::instance::ring_for(&id).display())),
+        ("SIMFB_RING", format!("{}{}", crate::rundir::DARLING_VIEW, crate::instance::ring_for(dev).display())),
     ];
     std::fs::write(dev.join("sim.env"), env.iter().map(|(k, v)| format!("{k}={v}\n")).collect::<String>())?;
     Ok(())
