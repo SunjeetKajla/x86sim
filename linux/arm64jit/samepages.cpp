@@ -34,15 +34,14 @@ struct Header { char magic[8]; u64 pages; };  // then the pages' addresses, asce
 constexpr char kMagic[8] = {'A', '6', '4', 'S', 'A', 'M', 'E', '1'};
 u64 data_at(u64 pages) { return (sizeof(Header) + pages * 8 + kPage - 1) & ~(kPage - 1); }
 
-// whether this is the only thread but for our own (native_thread)
-bool only_thread() {
-    const int ours = g_native_threads;  // (read first: one that ends meanwhile makes this false, never true)
-    int n = 0;
+// How many threads there are beside this one, as the kernel lists them; -1: no telling
+int other_threads() {
+    int n = -1;
     if (DIR *d = opendir("/proc/self/task")) {
         while (dirent *e = readdir(d)) n += e->d_name[0] != '.';
         closedir(d);
     }
-    return n == 1 + ours;
+    return n;
 }
 
 // The data of the process's libraries: private file mappings without code. `key`: which
@@ -199,14 +198,17 @@ void share_same_pages(bool constants) {
     // A write between the comparison and the mapping would be lost. So writable pages are for a process with one thread, and its signal
     // handlers wait until the end; a read-only page or code has to be made writable first, which needs a lock.
     const SignalsBlocked blocked;
-    const bool alone = only_thread();
+    // One of ours (native_thread) counts itself out before it has ended, and may still write to our data and the C library's: only the
+    // kernel's list says that none is left. And if the count changed meanwhile, a thread of the guest's may have taken the place of ours.
+    const int ours = g_native_threads, others = other_threads();
+    const bool alone = others == ours && g_native_threads == ours, quiet = others == 0;
     if (same_pages_off() || (!constants && !alone)) return;
     std::unique_lock l(g_cache_prot_mu, std::defer_lock);  // a guest's changes of protection hold it shared
     std::unique_lock text(g_text_patch_mu, std::defer_lock);
     if (constants) std::lock(l, text);
     u64 key;
     std::string prefix;
-    std::vector<Mapping> maps = library_data(&key, &prefix, constants, alone, alone && !g_native_threads);
+    std::vector<Mapping> maps = library_data(&key, &prefix, constants, alone, quiet);
     if (prefix.empty()) return;
     if (constants && alone) {  // what was added since
         maps.push_back({(u64)&fixed_data(), (u64)&fixed_data() + kPage, PROT_READ | PROT_WRITE});
