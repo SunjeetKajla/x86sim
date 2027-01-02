@@ -148,6 +148,16 @@ void map_equal_pages(int fd, const std::vector<Mapping> &maps) {
     munmap((void *)file, size);
 }
 
+struct SignalsBlocked {
+    sigset_t before;
+    SignalsBlocked() {
+        sigset_t all;
+        sigfillset(&all);
+        pthread_sigmask(SIG_SETMASK, &all, &before);
+    }
+    ~SignalsBlocked() { pthread_sigmask(SIG_SETMASK, &before, nullptr); }
+};
+
 bool same_pages_off() {
     const char *e = getenv("X86SIM_A64_SAME_PAGES");
     return e && atoi(e) == 0;
@@ -186,8 +196,9 @@ int shared_file(const std::string &name, const std::vector<uint8_t> &bytes) {
 }
 
 void share_same_pages(bool constants) {
-    // A write between the comparison and the mapping would be lost. So writable pages are for a process with one thread; a read-only
-    // page or code has to be made writable first, which needs a lock.
+    // A write between the comparison and the mapping would be lost. So writable pages are for a process with one thread, and its signal
+    // handlers wait until the end; a read-only page or code has to be made writable first, which needs a lock.
+    const SignalsBlocked blocked;
     const bool alone = only_thread();
     if (same_pages_off() || (!constants && !alone)) return;
     std::unique_lock l(g_cache_prot_mu, std::defer_lock);  // a guest's changes of protection hold it shared
