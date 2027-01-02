@@ -521,8 +521,8 @@ impl Ring {
     }
 }
 
-/// The ring a tool reads when not given one: $SIMFB_RING_LINUX, which cli/lib/config.sh
-/// and `x86sim --phone` set to the device's ring, else the configured device's
+/// The ring a tool reads when not given one: $SIMFB_RING_LINUX, which
+/// `x86sim --phone` sets to the device's ring, else the configured device's
 pub fn default_path() -> PathBuf {
     crate::simctl::device_ring(&crate::simctl::Dev::new(crate::devlife::configured_device()))
 }
