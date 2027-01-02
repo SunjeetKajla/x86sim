@@ -113,7 +113,6 @@ struct Ev { int tid; int fd; uint8_t *ring; size_t size; GuestThread *t; bool li
 constexpr size_t kRingPages = 16;  // data pages per thread (a power of two): 64 KB, 2000 samples
 
 void run(Cfg c) {
-    g_non_darling_thread = true;
     const std::string part = c.out + ".part";
     FILE *out = fopen(part.c_str(), "w");
     if (!out) { g_active = false; return; }
@@ -285,11 +284,7 @@ void start(Cfg c) {
     bool exp = false;
     if (!g_active.compare_exchange_strong(exp, true)) return;  // one session at a time
     g_stop = false;
-    sigset_t all, old;  // native threads block every signal (see gheap.cpp start_scavenger)
-    sigfillset(&all);
-    pthread_sigmask(SIG_SETMASK, &all, &old);
-    std::thread(run, std::move(c)).detach();
-    pthread_sigmask(SIG_SETMASK, &old, nullptr);
+    native_thread([c = std::move(c)]() mutable { run(std::move(c)); });
 }
 }  // namespace
 
