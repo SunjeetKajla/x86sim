@@ -2747,12 +2747,11 @@ mod tests {
         let p = Paths::new(&t.join("jc"));
         std::fs::create_dir_all(&p.aot).unwrap();
         let rec = |built_at| ChunkRec { key: "k".into(), file: Some("f".into()), built_at, ..Default::default() };
-        let now = crate::now_s();
-        let fresh = || Manifest { chunks: [("old".to_string(), rec(now - 1000)), ("new".to_string(), rec(now))].into(), ..Default::default() };
+        let built = |now| Manifest { chunks: [("old".to_string(), rec(now - 1000)), ("new".to_string(), rec(now))].into(), ..Default::default() };
         let keys = |m: &Manifest| [m.chunks["old"].key.clone(), m.chunks["new"].key.clone()];
         for (boot, want) in [(host_boot(), ["k", "k"]), ("another boot".into(), ["k", ""])] {
             std::fs::write(build_mark(&p), boot).unwrap();
-            let mut man = fresh();
+            let mut man = built(crate::now_s()); // (after the mark, as a build's chunks are)
             settle_last_build(&p, &mut man).unwrap();
             assert_eq!(keys(&man), want);
             assert!(!build_mark(&p).exists());
