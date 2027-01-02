@@ -36,8 +36,8 @@
 //!   are folded into one descriptor-only archive per program (`<uuid>-archive.<exe>.bin` / `.live`, read by hot.rs
 //!   like any training file, never loaded by libarm64jit) and then deleted: the hot set stays the same, minus blocks
 //!   at addresses no placed system file has any more (old app slots, which a new app may now occupy);
-//! - the current key's `.bin` files the same way once its image exists: programs then load that (after a first boot
-//!   without an image 1.7 GB of them stayed, of which the block lists are 212 MB);
+//! - the current key's `.bin` files the same way once their programs are on its image (after a first boot without an image
+//!   1.6 GB of them stayed, of which the block lists are 0.2 GB);
 //! - files of other dyld caches (a replaced runtime), stale temp files, and (thorough mode) whole cache dirs of
 //!   runtimes that are gone, unused by any phone and untouched for 30 days.
 use crate::aot::{self, BuildOpts, Config, Lock, Paths, Progress, STUB_BASE};
@@ -569,6 +569,7 @@ pub fn collect_with(p: &Paths, cfg: &Config, thorough: bool, now: &HashSet<Strin
     let cur_image = key::image_name(&uuid, build);
     let placements = discover::read_placement(&table);
     let placed: HashSet<&str> = placements.iter().map(|pl| pl.key.as_str()).collect();
+    let apps_placed = placements.iter().any(|pl| pl.key.starts_with("Containers/"));
 
     // aot/: leftovers of interrupted runs (nothing else uses them while the lock is held)
     for d in ["stage", "work", "evicted", "relocate"] {
@@ -641,8 +642,11 @@ pub fn collect_with(p: &Paths, cfg: &Config, thorough: bool, now: &HashSet<Strin
             }
             continue;
         }
-        // with the current image there, a program loads that and no longer its .bin, whose block list is all that is still read
-        let unread = k == cur_key && rest.ends_with(".bin") && p.jc.join(&cur_image).exists();
+        // A program on the image no longer loads its .bin, whose block list is all that is still read. Only such a program writes a
+        // .live: where the host forbids fixed addresses (Docker's default), most programs go on with their .bin. Not with apps in
+        // the table: the fold drops their blocks.
+        let on_image = || std::fs::metadata(e.path().with_extension("live")).and_then(|l| Ok(l.modified()? > m.modified()?)).unwrap_or(false);
+        let unread = k == cur_key && rest.ends_with(".bin") && !apps_placed && p.jc.join(&cur_image).exists() && on_image();
         if k == ARCHIVE || k == cur_key && !unread {
             continue;
         }
@@ -780,7 +784,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recordings_keep_only_their_block_lists_once_the_image_is_there() {
+    fn recordings_keep_only_their_block_lists_once_their_program_is_on_the_image() {
         let root = std::env::temp_dir().join(format!("x86sim-recordings-{}", std::process::id()));
         let runtime = root.join("RuntimeRoot");
         let caches = crate::dyldcache::Cache::cache_dir(&runtime);
@@ -801,11 +805,19 @@ mod tests {
         }
         std::fs::File::options().append(true).open(&bin).unwrap().set_len(1 << 20).unwrap(); // (its code)
 
-        collect(&p, &cfg, false).unwrap();
-        assert!(bin.exists() && !archive.exists());
+        let saved = |f: &Path, ago| std::fs::File::options().write(true).open(f).unwrap().set_modified(SystemTime::now() - Duration::from_secs(ago)).unwrap();
+        let whole = || {
+            collect(&p, &cfg, false).unwrap();
+            bin.exists() && !archive.exists()
+        };
+        saved(&bin, 100);
+        saved(&live, 50);
+        assert!(whole(), "without an image");
         std::fs::write(p.jc.join(&image), "").unwrap();
-        collect(&p, &cfg, false).unwrap();
-        assert!(!bin.exists() && live.exists());
+        saved(&live, 200);
+        assert!(whole(), "its program did not run on the image since");
+        saved(&live, 50);
+        assert!(!whole() && !bin.exists() && live.exists());
         assert_eq!(crate::hot::read_descs(&archive).unwrap(), blocks);
         assert_eq!(std::fs::metadata(&archive).unwrap().len(), 160 + 2 * 24);
         std::fs::remove_dir_all(root).unwrap();
