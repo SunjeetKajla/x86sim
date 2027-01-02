@@ -1528,6 +1528,21 @@ fn build_mark(p: &Paths) -> PathBuf {
     p.aot.join("building")
 }
 
+/// The mark's text: the host's boot, and the chunk files there before the build, which are on disk. By their dates alone, one that the
+/// build wrote after the clock was set back would pass for one of those
+fn build_mark_text(p: &Paths) -> String {
+    let mut t = host_boot().trim().to_string() + "\n";
+    for e in std::fs::read_dir(p.chunks()).into_iter().flatten().flatten() {
+        t += &chunk_stamp(&e);
+    }
+    t
+}
+
+fn chunk_stamp(e: &std::fs::DirEntry) -> String {
+    use std::os::unix::fs::MetadataExt;
+    e.metadata().map(|m| format!("{} {} {}.{}\n", e.file_name().to_string_lossy(), m.ino(), m.mtime(), m.mtime_nsec())).unwrap_or_default()
+}
+
 fn host_boot() -> String {
     std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default()
 }
@@ -1555,20 +1570,25 @@ fn drop_own_files(p: &Paths, man: &Manifest) {
 /// their content (zeros for code, in a file of the right size), and are built again.
 fn settle_last_build(p: &Paths, man: &mut Manifest) -> Result<()> {
     let mark = build_mark(p);
-    let Some(since) = crate::fsx::mtime_secs(&mark) else { return Ok(()) };
+    if !mark.exists() {
+        return Ok(());
+    }
     // it ended after the image had its name and before the manifest had (assemble)
     let next: Option<Manifest> = std::fs::read(p.next_manifest()).ok().and_then(|b| serde_json::from_slice(&b).ok());
     if let Some(next) = next.filter(|m| image_of_parts(p, m).is_some()) {
         std::fs::rename(p.next_manifest(), p.manifest())?;
         *man = next;
     }
-    if std::fs::read_to_string(&mark)? == host_boot() {
+    let text = std::fs::read_to_string(&mark)?;
+    let mut before = text.split_inclusive('\n');
+    if before.next().is_some_and(|b| b.trim() == host_boot().trim()) {
         sync_fs(&std::fs::File::open(&mark)?)?;
     } else {
         // the files go, not only the new records: a library built again under its key has the file name it had, and the manifest may
         // still have its old record
+        let before: HashSet<&str> = before.collect();
         for e in std::fs::read_dir(p.chunks()).into_iter().flatten().flatten() {
-            if crate::fsx::mtime_secs(&e.path()).is_some_and(|t| t + 1.0 >= since) {
+            if !before.contains(chunk_stamp(&e).as_str()) {
                 std::fs::remove_file(e.path())?;
             }
         }
@@ -1637,7 +1657,8 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on
     let work = p.aot.join("work");
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work)?;
-    std::fs::write(build_mark(p), host_boot())?;
+    std::fs::write(build_mark(p), build_mark_text(p))?;
+    std::fs::File::open(build_mark(p))?.sync_all()?;
 
     // slots: keep assigned ones (incremental). Speed 33: a chunk whose key did not change (only training feedback,
     // e.g. .live blocks) is rebuilt in its own slot even when it was truncated (hottest first, so the slot drops the
@@ -2863,6 +2884,45 @@ fn first_worker_error(work: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// Chunk files around a build that the host went down in. "zero": written by it, and lost in the crash, whatever its date says
+    #[test]
+    fn what_an_interrupted_build_wrote_is_told_by_its_mark_not_by_dates() {
+        use std::time::{Duration, SystemTime};
+        let hour = Duration::from_secs(3600);
+        let now = SystemTime::now();
+        let put = |p: &Paths, m: &mut Manifest, n: &str, t: SystemTime| {
+            std::fs::File::create(p.chunks().join(n)).unwrap().set_modified(t).unwrap();
+            m.chunks.insert(n.into(), ChunkRec { name: n.into(), key: "k".into(), file: Some(n.into()), ..Default::default() });
+        };
+        for (case, good, zero, killed_before) in [
+            ("normal", now - hour, now, false),
+            ("clock set back in the build", now - hour, now - 2 * hour, false),
+            ("clock set forward in the build", now - hour, now + hour, false),
+            ("old chunks copied in with new dates", now, now, false),
+            ("killed, then a second build", now - hour, now, true),
+        ] {
+            let t = crate::dev::testutil::tmp("mark-list");
+            let p = Paths::new(&t.join("jc"));
+            std::fs::create_dir_all(p.chunks()).unwrap();
+            let mut m = Manifest::default();
+            put(&p, &mut m, "good", good);
+            if killed_before {
+                std::fs::write(build_mark(&p), build_mark_text(&p)).unwrap();
+                put(&p, &mut m, "first", now);
+                settle_last_build(&p, &mut m).unwrap();
+            }
+            // the mark as it is found after a crash: from another boot of the host
+            std::fs::write(build_mark(&p), build_mark_text(&p).replacen(host_boot().trim(), "another boot", 1)).unwrap();
+            put(&p, &mut m, "zero", zero);
+            settle_last_build(&p, &mut m).unwrap();
+            let want: &[&str] = if killed_before { &["first", "good"] } else { &["good"] };
+            let mut kept: Vec<_> = m.chunks.iter().filter(|(_, r)| r.key == "k").map(|(n, _)| n.as_str()).collect();
+            kept.sort();
+            assert_eq!(kept, want, "{case}");
+            assert!(!p.chunks().join("zero").exists() && want.iter().all(|n| p.chunks().join(n).exists()), "{case}");
+        }
+    }
+
     #[test]
     fn chunks_of_a_build_the_host_went_down_in_are_built_again() {
         let t = crate::dev::testutil::tmp("host-went-down");
@@ -2871,12 +2931,14 @@ mod tests {
         let before = std::time::SystemTime::now() - std::time::Duration::from_secs(1000);
         // "again": built again under its key, and the host went down before the manifest had the new record
         for (boot, want) in [(host_boot(), [true; 3]), ("another boot".into(), [true, false, false])] {
-            std::fs::write(build_mark(&p), boot).unwrap();
+            let f = std::fs::File::create(p.chunks().join("old")).unwrap();
+            f.set_modified(before).unwrap();
+            std::fs::write(build_mark(&p), build_mark_text(&p).replacen(host_boot().trim(), boot.trim(), 1)).unwrap();
             let mut man = Manifest::default();
             for (name, old_record, old_file) in [("old", true, true), ("new", false, false), ("again", true, false)] {
-                let f = std::fs::File::create(p.chunks().join(name)).unwrap();
-                if old_file {
-                    f.set_modified(before).unwrap();
+                if !old_file {
+                    let _ = std::fs::remove_file(p.chunks().join(name));
+                    std::fs::File::create(p.chunks().join(name)).unwrap();
                 }
                 let built_at = crate::now_s() - if old_record { 1000 } else { 0 };
                 man.chunks.insert(name.into(), ChunkRec { key: "k".into(), file: Some(name.into()), built_at, ..Default::default() });
