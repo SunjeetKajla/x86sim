@@ -145,6 +145,23 @@ void init_classes() {
 }
 struct Init { Init() { init_classes(); } } g_init;
 
+// A free chunk, 0 if there is none to get. The caller holds its class's lock, and a fork takes all of those, so none sees this one held.
+// 16 at a time, side by side: reserved one by one there is a hole behind each, so that each had a mapping and a page table to itself,
+// 4 KB in most for one to four pages.
+u64 new_chunk() {
+    static std::mutex mu;
+    static u64 next = 0, end = 0;
+    std::lock_guard l(mu);
+    for (u64 n : {16, 1}) {
+        if (next != end) break;
+        next = reserve_aligned(n * kChunk, 2 * kChunk - 1, PROT_READ | PROT_WRITE);
+        end = next ? next + n * kChunk : 0;
+    }
+    if (!next) return 0;
+    next += kChunk;
+    return next - kChunk;
+}
+
 FreeBlock *refill(int c, uint32_t want, uint32_t *got) {
     Global &g = g_global[c];
     std::lock_guard l(g.mu);
@@ -174,7 +191,7 @@ FreeBlock *refill(int c, uint32_t want, uint32_t *got) {
     u64 sz = g_class_size[c];
     while (n < want) {
         if (g.carve + sz > g.carve_end) {
-            u64 a = reserve_aligned(kChunk, kChunk - 1, PROT_READ | PROT_WRITE);
+            const u64 a = new_chunk();
             if (!a) {
                 logf("gheap: no chunk for class %d (reserve %#lx, errno %d)", c, (unsigned long)a, errno);
                 break;
