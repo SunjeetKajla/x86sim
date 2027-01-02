@@ -483,8 +483,13 @@ void jitcache_try_save(Dynarmic::A64::Jit::SharedCode &shared, const std::string
         if (getenv("X86SIM_A64_STATS")) logf("jitcache: nothing to save");
         return;
     }
-    if (rename(tmp.c_str(), dst.c_str()) != 0) {
-        logf("jitcache: rename failed");
+    // On disk before it has its name: the file gets its full size first, and after a crash of the host it could have zeros for
+    // code, which nothing notices before it runs.
+    const int fd = open(tmp.c_str(), O_RDONLY | O_CLOEXEC);
+    const bool synced = fd >= 0 && fdatasync(fd) == 0;
+    if (fd >= 0) close(fd);
+    if (!synced || rename(tmp.c_str(), dst.c_str()) != 0) {
+        logf("jitcache: %s not written", dst.c_str());
         unlink(tmp.c_str());
         return;
     }
