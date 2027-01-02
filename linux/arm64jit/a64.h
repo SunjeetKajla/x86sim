@@ -473,10 +473,10 @@ void native_thread(F f) {
 // From start_every on, right before the program's main: until then share_same_pages wants no other thread.
 void every(int secs, std::function<void()> job);
 void start_every();
-// purgeable.cpp: a shared mapping made with VM_FLAGS_PURGABLE; memory that is about to be unmapped or mapped over, or shared on; and the
+// purgeable.cpp: a shared mapping or private memory made with VM_FLAGS_PURGABLE; memory that is about to be unmapped or mapped over, or shared on; and the
 // program's calls about it
 // (false: not such memory, Darling answers)
-void purgeable_mapped(u64 a, u64 len);
+void purgeable_mapped(u64 a, u64 len, bool shared);
 void purgeable_forget(u64 a, u64 len);
 void purgeable_shared(u64 a, u64 len);
 void purgeable_fork_lock();  // a fork shares all of it; parent and child unlock

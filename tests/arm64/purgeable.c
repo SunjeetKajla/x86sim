@@ -1,6 +1,6 @@
 // Build: clang -target arm64-apple-ios17.0-simulator -O1 -o purgeable.sim purgeable.c   (with the simulator SDK)
 // Run: x86sim --phone NAME spawn tests/arm64/purgeable.sim   (PASS / FAIL, 20 s)
-// Purgeable memory as ImageIO uses it (linux/arm64jit/purgeable.cpp): volatile memory may lose its pages, but only if the program is told
+// Purgeable memory as ImageIO (mmap) and SQLite (mach_vm_allocate) use it (linux/arm64jit/purgeable.cpp): volatile memory may lose its pages, but only if the program is told
 // (VM_PURGABLE_EMPTY). Memory that is wanted back at once, that is not volatile, that was freed and mapped again, or that another mapping
 // shares keeps its bytes. Passes on macOS too, where the kernel purges only when it needs room (said in the output).
 #include <mach/mach.h>
@@ -23,6 +23,14 @@ static char *map(int fill)
 	return p;
 }
 
+static char *allocate(int fill)
+{
+	mach_vm_address_t a = 0;
+	CHECK(mach_vm_allocate(mach_task_self(), &a, SIZE, VM_FLAGS_ANYWHERE | VM_FLAGS_PURGABLE | VM_MAKE_TAG(VM_MEMORY_SQLITE)) == KERN_SUCCESS);
+	memset((char *)(uintptr_t)a, fill, SIZE);
+	return (char *)(uintptr_t)a;
+}
+
 static int set(char *p, int state)
 {
 	CHECK(vm_purgable_control(mach_task_self(), (vm_address_t)p, VM_PURGABLE_SET_STATE, &state) == KERN_SUCCESS);
@@ -39,6 +47,7 @@ static int all(const char *p, int v)
 int main(void)
 {
 	char *kept = map(1), *back = map(2), *gone = map(3), *freed = map(4), *shared = map(5), *again, *in_child = map(7);
+	char *cache = allocate(9), *cache_kept = allocate(10), *cache_freed = allocate(11), *cache_again;
 
 	CHECK(set(back, VM_PURGABLE_VOLATILE) == VM_PURGABLE_NONVOLATILE);
 	CHECK(set(back, VM_PURGABLE_NONVOLATILE) != VM_PURGABLE_EMPTY && all(back, 2));
@@ -48,6 +57,15 @@ int main(void)
 	again = mmap(freed, SIZE, PROT_READ | PROT_WRITE, MAP_ANON | MAP_SHARED | MAP_FIXED, -1, 0);
 	CHECK(again == freed);
 	memset(again, 6, SIZE);
+
+	CHECK(set(cache, VM_PURGABLE_VOLATILE) == VM_PURGABLE_NONVOLATILE);
+	set(cache_kept, VM_PURGABLE_VOLATILE);
+	CHECK(set(cache_kept, VM_PURGABLE_NONVOLATILE) != VM_PURGABLE_EMPTY && all(cache_kept, 10));
+	set(cache_freed, VM_PURGABLE_VOLATILE);
+	CHECK(mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)(uintptr_t)cache_freed, SIZE) == KERN_SUCCESS);
+	cache_again = mmap(cache_freed, SIZE, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | MAP_FIXED, -1, 0);
+	CHECK(cache_again == cache_freed);
+	memset(cache_again, 12, SIZE);
 
 	memory_object_size_t size = SIZE;
 	mach_port_t entry = MACH_PORT_NULL;
@@ -68,12 +86,17 @@ int main(void)
 	CHECK(all(back, 2));
 	CHECK(all(again, 6));
 	CHECK(all(in_child, 7));
+	CHECK(all(cache_kept, 10));
+	CHECK(all(cache_again, 12));
 	int old = set(shared, VM_PURGABLE_NONVOLATILE);
 	CHECK(old == VM_PURGABLE_EMPTY || all(shared, 5));
 	old = set(gone, VM_PURGABLE_NONVOLATILE);
 	printf("volatile for 18 s: %s\n", old == VM_PURGABLE_EMPTY ? "purged" : "kept");
 	CHECK(all(gone, old == VM_PURGABLE_EMPTY ? 0 : 3));
 	memset(gone, 8, SIZE);
+	old = set(cache, VM_PURGABLE_NONVOLATILE);
+	printf("allocated, volatile for 18 s: %s\n", old == VM_PURGABLE_EMPTY ? "purged" : "kept");
+	CHECK(all(cache, old == VM_PURGABLE_EMPTY ? 0 : 9));
 	sleep(12);
 	CHECK(all(gone, 8));  // wanted again: not purged any more
 

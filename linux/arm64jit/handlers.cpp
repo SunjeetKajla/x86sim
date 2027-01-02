@@ -637,7 +637,9 @@ static void h_vm_remap(GuestThread &t, u32 i) {
 // (mach_)vm_allocate(task, addr*, size, flags)
 static void h_vm_allocate(GuestThread &t, u32 i) {
     u64 ints[16]; load_regs(t, ints);
+    const bool purgeable = ints[3] & 0x2;  // VM_FLAGS_PURGABLE
     vm_map_like(t, i, ints, 1, 2, -1, 3);
+    if (purgeable && !(u32)t.x(0) && ints[1]) purgeable_mapped(*(u64 *)ints[1], (ints[2] + 0xfff) & ~0xfffull, false);
 }
 // Darwin has no commit accounting: an anonymous private mapping costs nothing until it is touched, and programs
 // reserve large regions that way (WebKit's web content process maps its 16 GB Gigacage read-write at startup). Linux
@@ -664,7 +666,7 @@ static void h_mmap(GuestThread &t, u32 i) {
             a64_ncall(g_thunks[i].native, ints, fps, &r);
             if (r.rax == a) {
                 constexpr u64 kSharedAnon = 0x1001, kPurgable = 0x2;  // (a VM_FLAGS_* bit beside the tag, in place of a descriptor)
-                if ((save3 & kSharedAnon) == kSharedAnon && (int)ints[4] > 0 && (ints[4] & kPurgable)) purgeable_mapped(a, len4);
+                if ((save3 & kSharedAnon) == kSharedAnon && (int)ints[4] > 0 && (ints[4] & kPurgable)) purgeable_mapped(a, len4, true);
                 t.set_x(0, a);
                 return;
             }
