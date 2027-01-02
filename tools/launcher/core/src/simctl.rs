@@ -892,15 +892,18 @@ pub fn sleep_unless(d: Duration, stop: &dyn Fn() -> bool) {
 }
 
 /// The frame ring of this device: $SIMFB_RING_LINUX when set (cli/x86sim sets the named device's), else its sim.env
-/// SIMFB_RING, else the main device's
+/// SIMFB_RING, else the one its first boot will give it
 pub fn device_ring(dev: &Dev) -> PathBuf {
     if let Some(r) = std::env::var_os("SIMFB_RING_LINUX").filter(|r| !r.is_empty()) {
         return PathBuf::from(r);
     }
-    match dev.sim_env("SIMFB_RING") {
-        Some(p) => PathBuf::from(p.trim().strip_prefix(DVIEW).filter(|r| r.starts_with('/')).unwrap_or(p.trim())),
-        None => PathBuf::from("/dev/shm/x86sim-a64-simfb.ring"),
-    }
+    own_ring(dev)
+}
+
+/// The frame ring of this device, whatever the environment says
+pub fn own_ring(dev: &Dev) -> PathBuf {
+    let env = dev.sim_env("SIMFB_RING").map(|r| ("SIMFB_RING".to_string(), r.trim().to_string())).into_iter().collect();
+    crate::rundir::ring_from_env(&dev.dir, &env, crate::instance::ring_for(&dev.dir))
 }
 
 /// The newest frame as an RGB PNG at `out` (simctl io screenshot)
