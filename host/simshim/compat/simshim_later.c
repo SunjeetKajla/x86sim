@@ -100,6 +100,8 @@ static void later_read(void* unused)
 #if SIMSHIM_RETAIL
 static __typeof__(&xpc_connection_create_mach_service) g_connection;   // the real ones, past shim_enter's jump
 static __typeof__(&xpc_session_create_mach_service) g_session;
+static __typeof__(&bootstrap_look_up) g_look_up;
+static __typeof__(&bootstrap_look_up2) g_look_up2;
 typedef void* xpc_object_t;
 extern xpc_object_t xpc_dictionary_create(const char* const* keys, const xpc_object_t* values, size_t n);
 extern void xpc_dictionary_set_string(xpc_object_t d, const char* key, const char* value);
@@ -203,12 +205,33 @@ static xpc_session_t shim_later_session(const char* name, dispatch_queue_t q, ui
 #endif
 }
 
+static kern_return_t shim_later_look_up(mach_port_t bp, const char* name, mach_port_t* port)
+{
+	later_need(name);
+#if SIMSHIM_RETAIL
+	return g_look_up(bp, name, port);
+#else
+	return SHIM_REAL(bootstrap_look_up)(bp, name, port);
+#endif
+}
+
+static kern_return_t shim_later_look_up2(mach_port_t bp, const char* name, mach_port_t* port, pid_t pid, uint64_t flags)
+{
+	later_need(name);
+#if SIMSHIM_RETAIL
+	return g_look_up2(bp, name, port, pid, flags);
+#else
+	return SHIM_REAL(bootstrap_look_up2)(bp, name, port, pid, flags);
+#endif
+}
+
 #if SIMSHIM_RETAIL
 // In a shipped device's shared cache the libraries call each other directly (NSXPCConnection jumps into libxpc), past
-// every pointer dyld's interposing replaces. So these two functions are entered through a jump to ours, in the programs
-// that ask for a user. Returns the way around it: the four instructions the jump took the place of, then the rest of the
-// function; NULL, and nothing changed, where one of them depends on its address.
-static void* shim_enter(void* fn, void* ours)
+// every pointer dyld's interposing replaces. And dyld replaces them in every library of the cache that has one, loaded or
+// not, in every program: for bootstrap_look_up that was 27 pages in each, 12 MB a phone. So these functions are entered
+// through a jump to ours, in the programs that ask for a user. Returns the way around it: the four instructions the jump
+// took the place of, then the rest of the function; NULL, and nothing changed, where one of them depends on its address.
+static void* shim_enter(void* fn, void* ours, void** real)
 {
 	uint32_t* at = (uint32_t*) ((uintptr_t) fn & 0xfffffffffull);   // (without a pointer signature)
 	const size_t page = (size_t) getpagesize();
@@ -230,6 +253,7 @@ static void* shim_enter(void* fn, void* ours)
 		munmap(around, page);
 		return NULL;
 	}
+	*real = around;   // (the libraries that vm_protect and the cache flush below go through may call the function)
 	memcpy(at + 2, &ours, 8);
 	memcpy(at, jump, 8);
 	vm_protect(mach_task_self(), from, to - from, 0, VM_PROT_READ | VM_PROT_EXECUTE);
@@ -238,31 +262,25 @@ static void* shim_enter(void* fn, void* ours)
 	return around;
 }
 
+// The jump, with the way around it in *real before the first caller comes through
+#define LATER_ENTER(real, fn, ours) do { void* around = shim_enter((void*) &fn, (void*) &ours, (void**) &real); \
+	if (!around) fprintf(stderr, "simshim: " #fn " cannot be entered: no services on demand through it\n"); } while (0)
+
 __attribute__((constructor)) static void shim_later_init(void)   // before the program has other threads
 {
 	if (!asks_for_a_user() || access(RETAIL_DIR "/services", R_OK))
 		return;
-	void* real = shim_enter((void*) &xpc_connection_create_mach_service, (void*) &shim_later_connection);
-	g_connection = real;
-	if (real)
-		g_session = shim_enter((void*) &xpc_session_create_mach_service, (void*) &shim_later_session);
+	LATER_ENTER(g_connection, xpc_connection_create_mach_service, shim_later_connection);
+	if (!g_connection)   // (later_load asks host/later through it)
+		return;
+	LATER_ENTER(g_session, xpc_session_create_mach_service, shim_later_session);
+	LATER_ENTER(g_look_up, bootstrap_look_up, shim_later_look_up);
+	LATER_ENTER(g_look_up2, bootstrap_look_up2, shim_later_look_up2);
 }
 #else
 DYLD_INTERPOSE(shim_later_connection, xpc_connection_create_mach_service)
 DYLD_INTERPOSE(shim_later_session, xpc_session_create_mach_service)
-#endif
-
-static kern_return_t shim_later_look_up(mach_port_t bp, const char* name, mach_port_t* port)
-{
-	later_need(name);
-	return SHIM_REAL(bootstrap_look_up)(bp, name, port);
-}
 DYLD_INTERPOSE(shim_later_look_up, bootstrap_look_up)
-
-static kern_return_t shim_later_look_up2(mach_port_t bp, const char* name, mach_port_t* port, pid_t pid, uint64_t flags)
-{
-	later_need(name);
-	return SHIM_REAL(bootstrap_look_up2)(bp, name, port, pid, flags);
-}
 DYLD_INTERPOSE(shim_later_look_up2, bootstrap_look_up2)
+#endif
 #endif
