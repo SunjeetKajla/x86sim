@@ -7,10 +7,20 @@ pub const MH_MAGIC: u32 = 0xfeed_face;
 pub const FAT_MAGIC: u32 = 0xcafe_babe;
 pub const FAT_MAGIC_64: u32 = 0xcafe_babf;
 pub const CPU_TYPE_ARM64: u32 = 0x0100_000c;
-const LC_SEGMENT_64: u32 = 0x19;
-const LC_SYMTAB: u32 = 0x2;
+/// nlist_64.n_type: its type bits, and the type of a symbol that is another name of the one named by n_value
+pub const N_TYPE: u8 = 0xe;
+pub const N_INDR: u8 = 0xa;
+/// mach_header_64.flags: the image is in a dyld cache
+pub const MH_DYLIB_IN_CACHE: u32 = 0x8000_0000;
+pub const LC_SEGMENT_64: u32 = 0x19;
+pub const LC_SYMTAB: u32 = 0x2;
+pub const LC_DYSYMTAB: u32 = 0xb;
+pub const LC_DYLD_INFO: u32 = 0x22;
+pub const LC_DYLD_INFO_ONLY: u32 = 0x8000_0022;
+pub const LC_DATA_IN_CODE: u32 = 0x29;
+pub const LC_DYLD_EXPORTS_TRIE: u32 = 0x8000_0033;
 const LC_UUID: u32 = 0x1b;
-const LC_FUNCTION_STARTS: u32 = 0x26;
+pub const LC_FUNCTION_STARTS: u32 = 0x26;
 /// Mach-O file types (mach-o/loader.h) whose code dyld maps and runs: the only ones with code to translate. Others
 /// carry headers copied from an image but no code: MH_DSYM (a .dSYM's DWARF companion: its __TEXT sections keep
 /// the image's code flags with no bytes in the file), MH_OBJECT (.o), MH_CORE, MH_KEXT_BUNDLE (the kernel's).

@@ -566,7 +566,7 @@ pub fn fetch(build: &str) -> Result<PathBuf> {
         std::os::unix::fs::symlink(&rr, &link)?;
     }
     ensure_shared_cache(&link)?;
-    crate::cachefw::ensure_or_warn(&link, &crate::aot::scratch());
+    crate::cachefw::ensure_or_warn(&link);
     Ok(dst)
 }
 

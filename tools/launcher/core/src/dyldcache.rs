@@ -1,6 +1,6 @@
 //! The iOS simulator's arm64 dyld shared cache: the main file plus its subcaches (`.01`, ...), each with its own
 //! mappings. Images (dylibs) are listed in the main file's header (imagesOffset / imagesCount at 0x1C0).
-use crate::macho::{u32le, u64le, AddrSpace, Header};
+use crate::macho::{u32le, u64le, AddrSpace, Header, LoadCommand, LoadCommands, LC_DATA_IN_CODE, LC_DYLD_EXPORTS_TRIE, LC_DYLD_INFO, LC_DYLD_INFO_ONLY, LC_DYSYMTAB, LC_FUNCTION_STARTS, LC_SEGMENT_64, LC_SYMTAB, MH_DYLIB_IN_CACHE, N_INDR, N_TYPE};
 use anyhow::{bail, Context, Result};
 use memmap2::Mmap;
 use std::fs::File;
@@ -144,6 +144,98 @@ impl Cache {
     pub fn header(&self, img: &CacheImage) -> Option<Header> {
         Header::parse(self.read(img.addr, 0x8000).or_else(|| self.read(img.addr, 0x1000))?)
     }
+
+    /// `img` as a Mach-O file of its own: its segments as the cache has them (pointers in the form they have there), and a
+    /// __LINKEDIT with its own symbols, exports and function starts out of the one all images share.
+    pub fn extract(&self, img: &CacheImage) -> Result<Vec<u8>> {
+        let h = self.header(img).with_context(|| format!("{}: no Mach-O header", img.path))?;
+        anyhow::ensure!(
+            h.segments.first().is_some_and(|s| s.name == "__TEXT") && h.segments.last().is_some_and(|s| s.name == "__LINKEDIT"),
+            "{}: __TEXT is not its first segment, or __LINKEDIT not its last",
+            img.path
+        );
+        let mut out = vec![];
+        let mut starts = vec![];
+        for s in &h.segments {
+            out.resize(out.len().next_multiple_of(0x4000), 0u8);
+            starts.push(out.len());
+            if s.name != "__LINKEDIT" {
+                out.extend_from_slice(self.read(s.vmaddr, s.filesize as usize).with_context(|| format!("{}: {} is not in the cache", img.path, s.name))?);
+            }
+        }
+        let table = |off: u32, len: usize| h.linkedit_addr(off.into()).and_then(|a| self.read(a, len)).unwrap_or_default();
+        let set = |out: &mut [u8], at: usize, v: usize| out[at..at + 4].copy_from_slice(&(v as u32).to_le_bytes());
+        let add = |out: &mut Vec<u8>, b: &[u8]| {
+            out.resize(out.len().next_multiple_of(8), 0);
+            out.extend_from_slice(b);
+            out.len() - b.len()
+        };
+        let flags = u32le(&out, 24) & !MH_DYLIB_IN_CACHE;
+        set(&mut out, 24, flags as usize);
+        let commands: Vec<_> = LoadCommands::new(&out).context("no load commands")?.collect();
+        let mut segments = starts.iter().zip(&h.segments);
+        let mut linkedit = 0;
+        for LoadCommand { off, cmd, .. } in commands {
+            // (where a table's offset is, its size right behind, and the size's unit)
+            let tables: &[(usize, usize)] = match cmd {
+                LC_SEGMENT_64 => {
+                    let (&start, seg) = segments.next().context("more segments than before")?;
+                    set(&mut out, off + 40, start);
+                    set(&mut out, off + 44, 0);
+                    for sect in (0..u32le(&out, off + 64) as usize).map(|i| off + 72 + i * 80) {
+                        if u32le(&out, sect + 48) != 0 {
+                            let at = start + (u64le(&out, sect + 32) - seg.vmaddr) as usize;
+                            set(&mut out, sect + 48, at);
+                        }
+                    }
+                    linkedit = off;
+                    &[]
+                }
+                LC_SYMTAB => {
+                    let [symbols, n, strings, size] = [8, 12, 16, 20].map(|o| u32le(&out, off + o));
+                    let (mut symbols, strings) = (table(symbols, n as usize * 16).to_vec(), table(strings, size as usize));
+                    let mut names = vec![0];
+                    let mut own = |at: usize| {
+                        let name = strings.get(at..).unwrap_or_default();
+                        let name = &name[..name.iter().position(|&c| c == 0).unwrap_or(0)];
+                        if name.is_empty() {
+                            return 0;
+                        }
+                        names.extend_from_slice(name);
+                        names.push(0);
+                        names.len() - name.len() - 1
+                    };
+                    for s in symbols.as_chunks_mut::<16>().0 {
+                        let at = own(u32le(s, 0) as usize);
+                        set(s, 0, at);
+                        if s[4] & N_TYPE == N_INDR {
+                            let other = own(u64le(s, 8) as usize); // (another name of the symbol named there)
+                            s[8..].copy_from_slice(&(other as u64).to_le_bytes());
+                        }
+                    }
+                    let (at, names_at) = (add(&mut out, &symbols), add(&mut out, &names));
+                    for (o, v) in [(8, at), (12, symbols.len() / 16), (16, names_at), (20, names.len())] {
+                        set(&mut out, off + o, v);
+                    }
+                    &[]
+                }
+                LC_DYSYMTAB => &[(56, 4)],
+                LC_DYLD_INFO | LC_DYLD_INFO_ONLY => &[(8, 1), (16, 1), (24, 1), (32, 1), (40, 1)],
+                LC_FUNCTION_STARTS | LC_DATA_IN_CODE | LC_DYLD_EXPORTS_TRIE => &[(8, 1)],
+                _ => &[],
+            };
+            for &(field, unit) in tables {
+                let b = table(u32le(&out, off + field), u32le(&out, off + field + 4) as usize * unit);
+                let at = add(&mut out, b);
+                set(&mut out, off + field, if b.is_empty() { 0 } else { at });
+                set(&mut out, off + field + 4, b.len() / unit);
+            }
+        }
+        let size = out.len() - starts[starts.len() - 1];
+        out[linkedit + 32..linkedit + 40].copy_from_slice(&(size.next_multiple_of(0x4000) as u64).to_le_bytes());
+        out[linkedit + 48..linkedit + 56].copy_from_slice(&(size as u64).to_le_bytes());
+        Ok(out)
+    }
 }
 
 impl AddrSpace for Cache {
@@ -154,3 +246,60 @@ impl AddrSpace for Cache {
     }
 }
 
+#[cfg(test)]
+mod extract_tests {
+    use super::*;
+
+    /// A cache of one image whose tables lie in the middle of a __LINKEDIT it shares with others
+    #[test]
+    fn an_extracted_image_has_its_own_linkedit() {
+        const BASE: u64 = 0x1_c000_0000;
+        let mut b = vec![0u8; 0x3000];
+        let mut put = |at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
+        let words = |v: &[u32]| v.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        let longs = |v: &[u64]| v.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        put(0, b"dyld_v1   arm64");
+        put(0x10, &words(&[0x200, 1]));
+        put(0x1c0, &words(&[0x240, 1]));
+        put(0x200, &longs(&[BASE, 0x3000, 0]));
+        put(0x240, &longs(&[BASE + 0x1000, 0, 0, 0x260]));
+        put(0x260, b"/a.framework/a\0");
+        // the image: header, __TEXT with a section, __LINKEDIT, LC_SYMTAB, LC_FUNCTION_STARTS
+        let segment = |name: &[u8], sects: u32, place: [u64; 4]| [words(&[LC_SEGMENT_64, 72 + 80 * sects]), [name, &vec![0; 16 - name.len()]].concat(), longs(&place), words(&[5, 5, sects, 0])].concat();
+        let section = [b"__text\0\0\0\0\0\0\0\0\0\0__TEXT\0\0\0\0\0\0\0\0\0\0".to_vec(), longs(&[BASE + 0x1800, 8]), words(&[0x1800, 2, 0, 0, 0, 0, 0, 0])].concat();
+        let commands = [
+            segment(b"__TEXT", 1, [BASE + 0x1000, 0x1000, 0x1000, 0x1000]),
+            section,
+            segment(b"__LINKEDIT", 0, [BASE + 0x2000, 0x1000, 0x2000, 0x1000]),
+            words(&[LC_SYMTAB, 24, 0x2100, 2, 0x2800, 0x80]),
+            words(&[LC_FUNCTION_STARTS, 16, 0x2200, 4]),
+        ]
+        .concat();
+        put(0x1000, &words(&[crate::macho::MH_MAGIC_64, crate::macho::CPU_TYPE_ARM64, 0, 6, 4, commands.len() as u32, MH_DYLIB_IN_CACHE | 1, 0]));
+        put(0x1020, &commands);
+        put(0x1800, b"the code");
+        put(0x2100, &[words(&[0x40, 0x010f]), longs(&[BASE + 0x1800]), words(&[0x48, 0x000b]), longs(&[0x50])].concat());
+        put(0x2200, &[1, 2, 3, 0]);
+        put(0x2840, b"_first\0\0_second\0_third\0");
+        let dir = std::env::temp_dir().join(format!("x86sim-extract-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(CACHE_NAME), &b).unwrap();
+        let cache = Cache::open_dir(&dir).unwrap();
+        let out = cache.extract(&cache.images[0]).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let h = Header::parse(&out).unwrap();
+        assert_eq!(u32le(&out, 24), 1);
+        assert_eq!(h.segments.iter().map(|s| (s.fileoff, s.filesize)).collect::<Vec<_>>(), [(0, 0x1000), (0x4000, (out.len() - 0x4000) as u64)]);
+        assert_eq!(u32le(&out, 32 + 72 + 48), 0x800);
+        assert_eq!(out[0x800..0x808], *b"the code");
+        let (symbols, n, strings, size) = h.symtab.unwrap();
+        let name = |at: usize| out[strings as usize + at..].split(|&c| c == 0).next().unwrap();
+        let symbol = |i: usize| (u32le(&out, symbols as usize + 16 * i) as usize, u64le(&out, symbols as usize + 16 * i + 8));
+        assert!(n == 2 && (strings + size) as usize <= out.len());
+        assert_eq!((name(symbol(0).0), symbol(0).1), (&b"_first"[..], BASE + 0x1800));
+        assert_eq!((name(symbol(1).0), name(symbol(1).1 as usize)), (&b"_second"[..], &b"_third"[..]));
+        let (at, len) = h.function_starts.unwrap();
+        assert_eq!(out[at as usize..][..len as usize], [1, 2, 3, 0]);
+    }
+}
