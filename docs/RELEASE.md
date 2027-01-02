@@ -94,10 +94,10 @@ manifest and geod downloads Apple's resources.
 
 **On disk after setup** (the AppImage mount is read-only and lives only while the AppImage runs, but phones outlive the
 launcher, so AppRun copies the payload out once per version; `X86SIM_REFRESH_PAYLOAD=1` copies it again over a damaged
-one). Nothing x86sim starts keeps the mount of the call that
-started it: the AppImage runtime leaves its keepalive pipe and an fd on the mount open in AppRun, and x86sim makes both
-close-on-exec first thing (setup.rs `release_appimage_fds`), so a phone a CLI call booted no longer pins that call's
-FUSE server (#296). The setup wizard's copy of Darling out of the mount mounts the AppImage again when its own is gone.
+one). Nothing keeps the mount once x86sim runs, neither the call itself nor a phone it booted: the AppImage runtime
+leaves its keepalive pipe and an fd on the mount open in AppRun, and x86sim closes both first thing (setup.rs
+`release_appimage_fds`, #296), which ends the mount's FUSE server. The setup wizard's copy of Darling out of the AppImage
+mounts it again.
 
 ```
 ~/.local/share/x86sim/        X86SIM_ROOT, shaped like the checkout so every script and the launcher work unchanged

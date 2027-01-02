@@ -65,7 +65,7 @@ fn resolve_apprun(mut raw: Vec<std::ffi::OsString>) -> std::result::Result<Vec<s
 }
 
 fn main() -> ExitCode {
-    // what this starts (a phone, a pool worker, a hub) must not hold this call's AppImage mount (#296)
+    // neither this nor what it starts (a phone, a pool worker, a hub) needs the call's AppImage mount (#296)
     x86sim_core::setup::release_appimage_fds();
     if let Ok(e) = std::env::current_exe() {
         aot::set_bin(e);
