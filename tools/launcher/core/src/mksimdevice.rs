@@ -752,7 +752,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         tracing::warn!("dyld shared cache of {}: {e:#}", runtime.display());
     }
     // once per runtime (a boot reads the marker): executables for the frameworks whose XPC services must resolve (#279)
-    crate::cachefw::ensure_or_warn(&runtime, &crate::aot::scratch());
+    crate::cachefw::ensure_or_warn(&runtime);
     let platform = Platform::of_runtime(&runtime);
     let udid = udid(&dev);
     let data = dev.join("data");
