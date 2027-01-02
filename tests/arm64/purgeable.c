@@ -46,19 +46,17 @@ static int all(const char *p, int v)
 
 int main(void)
 {
-	char *kept = map(1), *back = map(2), *gone = map(3), *freed = map(4), *shared = map(5), *again, *in_child = map(7);
+	char *kept = map(1), *back = map(2), *gone, *freed = map(4), *shared = map(5), *again, *in_child = map(7);
 	char *cache = allocate(9), *cache_kept = allocate(10), *cache_freed = allocate(11), *cache_again;
 
 	CHECK(set(back, VM_PURGABLE_VOLATILE) == VM_PURGABLE_NONVOLATILE);
 	CHECK(set(back, VM_PURGABLE_NONVOLATILE) != VM_PURGABLE_EMPTY && all(back, 2));
-	CHECK(set(gone, VM_PURGABLE_VOLATILE) == VM_PURGABLE_NONVOLATILE);
 	set(freed, VM_PURGABLE_VOLATILE);
 	CHECK(munmap(freed, SIZE) == 0);
 	again = mmap(freed, SIZE, PROT_READ | PROT_WRITE, MAP_ANON | MAP_SHARED | MAP_FIXED, -1, 0);
 	CHECK(again == freed);
 	memset(again, 6, SIZE);
 
-	CHECK(set(cache, VM_PURGABLE_VOLATILE) == VM_PURGABLE_NONVOLATILE);
 	set(cache_kept, VM_PURGABLE_VOLATILE);
 	CHECK(set(cache_kept, VM_PURGABLE_NONVOLATILE) != VM_PURGABLE_EMPTY && all(cache_kept, 10));
 	set(cache_freed, VM_PURGABLE_VOLATILE);
@@ -80,6 +78,11 @@ int main(void)
 		_exit(0);
 	}
 	waitpid(pid, NULL, 0);
+
+	// mapped after the fork: shared memory from before belongs to both and is kept here. Allocated memory is each one's own
+	gone = map(3);
+	CHECK(set(gone, VM_PURGABLE_VOLATILE) == VM_PURGABLE_NONVOLATILE);
+	CHECK(set(cache, VM_PURGABLE_VOLATILE) == VM_PURGABLE_NONVOLATILE);
 
 	sleep(18);
 	CHECK(all(kept, 1));

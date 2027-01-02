@@ -132,7 +132,11 @@ void purgeable_fork_lock() {
     if (!own()) return;
     r.mu.lock();
     r.forking = true;
-    mark_shared(r, 0, ~0ull);
+    // (private memory is each one's own after a fork: it goes on as it was)
+    for (auto i = r.at.begin(); i != r.at.end();) {
+        const auto [a, g] = *i++;
+        if (g.inode) mark_shared(r, a, 1);
+    }
 }
 
 // The child goes on with the same table: what was emptied before the fork is told to both
