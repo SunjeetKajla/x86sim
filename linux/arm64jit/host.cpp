@@ -1404,7 +1404,7 @@ static void start_memlog() {
 // RAM 4: every read fault on a file mapping maps the whole fault-around window (fault_around_bytes = 64 KB, or the
 // whole large folio) of what is in the page cache; MADV_RANDOM no longer turns that off. A process ends up mapping
 // several times the pages it touched (all counted in PSS; Referenced is set on all of them).
-// X86SIM_A64_FILETRIM=<secs> (default 15, 0 off): a native thread checks every <secs> whether the process was idle (under 3% CPU)
+// X86SIM_A64_FILETRIM=<secs> (default 15, 0 off): checks every <secs> whether the process was idle (under 3% CPU)
 // and its file RSS grew by >= 2 MB since the last trim; then it drops the page-table entries of clean file pages
 // (MADV_DONTNEED: the pages stay in the page cache; a later touch maps them again from there, no I/O). Only where no
 // data can be lost: read-only shared mappings (a shared page lives in the page cache anyway), and the parts of a
@@ -1709,72 +1709,68 @@ static void start_file_trim() {
     const char *e = getenv("X86SIM_A64_FILETRIM");
     const int secs = e && *e ? atoi(e) : 15;
     if (secs <= 0) return;
-    native_thread([secs] {
-        setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 19);
-        auto cpu = [] { timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; };
-        // RAM 9: file pages come back in bursts: a launched daemon maps ~100+ MB of fault-around in its first seconds,
-        // and SpringBoard's status bar clock maps ~110 MB of the AOT image every minute (~2700 faults, 0.1 s of CPU).
-        // With one check every 15 s (the first at 30 s, its window counting the launch twice) they stayed 15-60 s, and
-        // a memcat snapshot caught them or not. Now the file RSS is checked every X86SIM_A64_FILETRIM_TICK s (default
-        // 3; busy measured over that real window) and trimmed after a quiet tick; the fast dispatch table (a refill
-        // costs) is still dropped only after a quiet window of <secs>.
-        const char *te = getenv("X86SIM_A64_FILETRIM_TICK");
-        int tick = te && *te ? atoi(te) : 3;
-        if (tick <= 0 || tick > secs) tick = secs;
-        auto now = [] { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; };
-        auto pct = [](double c, double w) { return c * 100.0 / (w > 1 ? w : 1); };
-        long base = 0, prev = 0;
-        const char *se = getenv("X86SIM_A64_FILETRIM_SETTLE");
-        const long settle_kb = (se && *se ? atol(se) : 64) << 10;
-        double c0 = cpu(), w0 = now(), fc0 = c0, fw0 = w0, last_trim = 0;
-        // An idle process that wakes regularly (a timer, a poll) maps the same few MB again after every trim: dropped and
-        // faulted back in each tick, for good. A trim that comes soon after the last one doubles the wait before the next
-        // (up to kTrimWaitMax ms); a longer quiet spell starts it over, and a burst (kTrimBurstKb: a launch,
-        // SpringBoard's clock) does not wait.
-        constexpr double kTrimWaitMax = 60e3;
-        constexpr long kTrimBurstKb = 64 << 10;
-        double wait = 0;
-        for (;;) {
-            sleep(tick);
-            const double c1 = cpu(), w1 = now(), busy = pct(c1 - c0, w1 - w0);
-            c0 = c1; w0 = w1;
-            if (w1 - fw0 >= secs * 1e3 - 100) {
-                if (pct(c1 - fc0, w1 - fw0) < 3.0) {
-                    fastdispatch_trim();
-                    heap_trim(c1);
-                }
-                fc0 = c1; fw0 = w1;
+    auto cpu = [] { timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; };
+    // RAM 9: file pages come back in bursts: a launched daemon maps ~100+ MB of fault-around in its first seconds,
+    // and SpringBoard's status bar clock maps ~110 MB of the AOT image every minute (~2700 faults, 0.1 s of CPU).
+    // With one check every 15 s (the first at 30 s, its window counting the launch twice) they stayed 15-60 s, and
+    // a memcat snapshot caught them or not. Now the file RSS is checked every X86SIM_A64_FILETRIM_TICK s (default
+    // 3; busy measured over that real window) and trimmed after a quiet tick; the fast dispatch table (a refill
+    // costs) is still dropped only after a quiet window of <secs>.
+    const char *te = getenv("X86SIM_A64_FILETRIM_TICK");
+    int tick = te && *te ? atoi(te) : 3;
+    if (tick <= 0 || tick > secs) tick = secs;
+    auto now = [] { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; };
+    auto pct = [](double c, double w) { return c * 100.0 / (w > 1 ? w : 1); };
+    long base = 0, prev = 0;
+    const char *se = getenv("X86SIM_A64_FILETRIM_SETTLE");
+    const long settle_kb = (se && *se ? atol(se) : 64) << 10;
+    double c0 = cpu(), w0 = now(), fc0 = c0, fw0 = w0, last_trim = 0;
+    // An idle process that wakes regularly (a timer, a poll) maps the same few MB again after every trim: dropped and
+    // faulted back in each tick, for good. A trim that comes soon after the last one doubles the wait before the next
+    // (up to kTrimWaitMax ms); a longer quiet spell starts it over, and a burst (kTrimBurstKb: a launch,
+    // SpringBoard's clock) does not wait.
+    constexpr double kTrimWaitMax = 60e3;
+    constexpr long kTrimBurstKb = 64 << 10;
+    double wait = 0;
+    every(tick, [=]() mutable {
+        const double c1 = cpu(), w1 = now(), busy = pct(c1 - c0, w1 - w0);
+        c0 = c1; w0 = w1;
+        if (w1 - fw0 >= secs * 1e3 - 100) {
+            if (pct(c1 - fc0, w1 - fw0) < 3.0) {
+                fastdispatch_trim();
+                heap_trim(c1);
             }
-            // RAM 11: a foreground app that keeps a few % of CPU (Health ~5%: an animation, a timer) never went quiet,
-            // so its whole launch (0.85-1.1 GB of file pages per app: dyld cache, AOT image and index fault-around)
-            // stayed mapped as long as it was open. Also trim once the file RSS stopped growing for a tick, grew by
-            // >= X86SIM_A64_FILETRIM_SETTLE MB (default 64, 0 off) since the last trim, and CPU is under 25%.
-            const long r = rss_file_kb();
-            const long grew = r - prev;
-            prev = r;
-            const bool settled = settle_kb > 0 && busy < 25.0 && grew < 1024 && r - base >= settle_kb;
-            // RAM 14: a process that never drops under 25% (visionOS backboardd, compositing at 60 fps) kept its whole
-            // start-up fault-around: ~450 MB of image, index and cache pages on a Vision Pro. It is trimmed too once
-            // its file RSS grew by twice the settle size and stopped growing, at most once a minute (the pages it
-            // still runs fault back in from the page cache: minor faults).
-            const bool busy_settled = settle_kb > 0 && busy >= 25.0 && grew < 1024 && r - base >= 2 * settle_kb &&
-                                      w1 - last_trim >= 60e3;
-            if (busy >= 3.0 && !settled && !busy_settled) continue;
-            if (r < 0 || r - base < 2048) continue;
-            const double since = w1 - last_trim;
-            if (r - base < kTrimBurstKb && since < wait) continue;
-            const double unit = std::max(wait, tick * 1e3);
-            wait = since < 4 * unit ? std::min(2 * unit, kTrimWaitMax) : 0;
-            timespec t0, t1;
-            clock_gettime(CLOCK_MONOTONIC, &t0);
-            file_trim_once();
-            clock_gettime(CLOCK_MONOTONIC, &t1);
-            base = prev = rss_file_kb();
-            c0 = cpu(); w0 = last_trim = now();
-            if (getenv("X86SIM_A64_FILETRIM_LOG"))
-                logf("filetrim: RssFile %ld -> %ld MB in %.1f ms (cpu %.1f%%%s)", r >> 10, base >> 10,
-                     (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6, busy, busy >= 3.0 ? ", settled" : "");
+            fc0 = c1; fw0 = w1;
         }
+        // RAM 11: a foreground app that keeps a few % of CPU (Health ~5%: an animation, a timer) never went quiet,
+        // so its whole launch (0.85-1.1 GB of file pages per app: dyld cache, AOT image and index fault-around)
+        // stayed mapped as long as it was open. Also trim once the file RSS stopped growing for a tick, grew by
+        // >= X86SIM_A64_FILETRIM_SETTLE MB (default 64, 0 off) since the last trim, and CPU is under 25%.
+        const long r = rss_file_kb();
+        const long grew = r - prev;
+        prev = r;
+        const bool settled = settle_kb > 0 && busy < 25.0 && grew < 1024 && r - base >= settle_kb;
+        // RAM 14: a process that never drops under 25% (visionOS backboardd, compositing at 60 fps) kept its whole
+        // start-up fault-around: ~450 MB of image, index and cache pages on a Vision Pro. It is trimmed too once
+        // its file RSS grew by twice the settle size and stopped growing, at most once a minute (the pages it
+        // still runs fault back in from the page cache: minor faults).
+        const bool busy_settled = settle_kb > 0 && busy >= 25.0 && grew < 1024 && r - base >= 2 * settle_kb &&
+                                  w1 - last_trim >= 60e3;
+        if (busy >= 3.0 && !settled && !busy_settled) return;
+        if (r < 0 || r - base < 2048) return;
+        const double since = w1 - last_trim;
+        if (r - base < kTrimBurstKb && since < wait) return;
+        const double unit = std::max(wait, tick * 1e3);
+        wait = since < 4 * unit ? std::min(2 * unit, kTrimWaitMax) : 0;
+        timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        file_trim_once();
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        base = prev = rss_file_kb();
+        c0 = cpu(); w0 = last_trim = now();
+        if (getenv("X86SIM_A64_FILETRIM_LOG"))
+            logf("filetrim: RssFile %ld -> %ld MB in %.1f ms (cpu %.1f%%%s)", r >> 10, base >> 10,
+                 (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6, busy, busy >= 3.0 ? ", settled" : "");
     });
 }
 static void install_fault_report() {

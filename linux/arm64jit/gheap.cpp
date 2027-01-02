@@ -240,7 +240,7 @@ void start_scavenger() {
     static std::once_flag once;
     std::call_once(once, [] {
         if (const char *e = getenv("X86SIM_A64_GHEAP_SCAVENGE"); e && *e == '0') return;
-        native_thread([] { for (;;) { sleep(5); for (int c = 0; c < kClasses; c++) scavenge(c); } });
+        every(5, [] { for (int c = 0; c < kClasses; c++) scavenge(c); });
     });
 }
 
