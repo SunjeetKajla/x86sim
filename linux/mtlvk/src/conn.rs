@@ -690,13 +690,18 @@ struct Target {
     used: Cell<std::time::Instant>,
     /// what it holds nobody may read: the last pass discarded it, and nothing else used it since
     undefined: Cell<bool>,
-    /// a view of it has its memory too: it stays
-    viewed: Cell<bool>,
+    /// the queue whose command buffer used it last (`State::encoding`)
+    queue: Cell<Option<u64>>,
+    /// It keeps its memory for good: a view has it too; or another queue used it, by a pass or a copy, and the GPU may run
+    /// their work in another order than it came, so what it holds is not known; or it was made again once, which made a
+    /// frame late (10 to 25 ms on a laptop under WSL, now and then 90), and an app that comes back to it may do so again.
+    stays: Cell<bool>,
 }
 
 impl Target {
     fn takes(d: &TextureDescriptor) -> bool {
         d.storage_mode == StorageMode::Private
+            && matches!(d.texture_type, TextureType::Type2D | TextureType::Type2DMultisample)
             && d.usage.contains(TextureUsage::RENDER_TARGET)
             && !d.usage.intersects(TextureUsage::SHADER_READ | TextureUsage::SHADER_WRITE)
             && (d.sample_count > 1 || metal2vulkan::metal::format::is_depth_stencil(d.pixel_format))
@@ -705,13 +710,18 @@ impl Target {
     }
 
     fn new(desc: TextureDescriptor, index: Option<u32>, texture: Texture) -> Target {
-        Target { desc, index, texture: texture.into(), used: Cell::new(std::time::Instant::now()), undefined: Cell::new(false), viewed: Cell::new(false) }
+        Target { desc, index, texture: texture.into(), used: Cell::new(std::time::Instant::now()), undefined: Cell::new(false), queue: Cell::new(None), stays: Cell::new(false) }
     }
 
-    fn texture(&self, device: &Device) -> Res<&Texture> {
+    /// Its texture, for work on `queue`.
+    fn texture(&self, device: &Device, queue: u64) -> Res<&Texture> {
         self.used.set(std::time::Instant::now());
         self.undefined.set(false);
-        if self.texture.get().is_none() {
+        let gone = self.texture.get().is_none();
+        if gone || self.queue.replace(Some(queue)).is_some_and(|last| last != queue) {
+            self.stays.set(true);
+        }
+        if gone {
             let _ = self.texture.set(device.new_texture(&self.desc, self.index).map_err(err("new_texture, again"))?);
         }
         Ok(self.texture.get().expect("made above"))
@@ -813,6 +823,8 @@ pub type Sink = Arc<dyn Fn(u32, u64, Vec<u8>) + Send + Sync>;
 pub struct State {
     device: Device,
     objs: HashMap<u64, Obj>,
+    /// The queue of the command buffer being decoded; 0 outside one (the helper queue's work)
+    encoding: Cell<u64>,
     /// The current encoder's pipeline is an Obj::RpsFailed / PsoFailed: its draws / dispatches are skipped
     skip_draws: Cell<bool>,
     mirrors: HashMap<u64, Mirror>,
@@ -1121,6 +1133,7 @@ impl State {
         Ok(State {
             device,
             objs: HashMap::new(),
+            encoding: Cell::new(0),
             skip_draws: Cell::new(false),
             mirrors: HashMap::new(),
             touched: Default::default(),
@@ -1186,7 +1199,7 @@ impl State {
                 }
                 Ok(t)
             }
-            Some(Obj::Target(t)) => t.texture(&self.device),
+            Some(Obj::Target(t)) => t.texture(&self.device, self.encoding.get()),
             _ => Err(format!("no texture {id:#x}")),
         }
     }
@@ -1216,7 +1229,7 @@ impl State {
         let mut dropped = 0;
         for o in self.objs.values_mut() {
             if let Obj::Target(t) = o {
-                if t.undefined.get() && !t.viewed.get() && t.used.get().elapsed() >= idle && t.texture.take().is_some() {
+                if t.undefined.get() && !t.stays.get() && t.used.get().elapsed() >= idle && t.texture.take().is_some() {
                     dropped += tex_bytes(&t.desc);
                 }
             }
@@ -1318,6 +1331,7 @@ impl State {
             self.stats_seen = stats_req;
             self.print_stats();
         }
+        self.encoding.set(0);
         let mut r = Rd::new(p);
         let mut w = Wr::default();
         match op {
@@ -2005,8 +2019,8 @@ impl State {
         let t = match self.objs.get(&parent) {
             Some(Obj::Tex(t)) => t.clone(),
             Some(Obj::Target(t)) => {
-                t.viewed.set(true);
-                t.texture(&self.device)?.clone()
+                t.stays.set(true);
+                t.texture(&self.device, self.encoding.get())?.clone()
             }
             _ => return Err(format!("no texture {parent:#x}")),
         };
@@ -2298,6 +2312,7 @@ impl State {
             _ => return Err(format!("no queue {queue:#x}")),
         };
         let t_recv = std::time::Instant::now();
+        self.encoding.set(queue);
         self.touched.borrow_mut().clear();
         self.read_proxies.borrow_mut().clear();
         let count = r.u32();
@@ -3399,7 +3414,6 @@ struct Att {
     resolve: (Option<Texture>, u32, u32),
 }
 
-/// Reads one message header, picking up SCM_RIGHTS fds that came with it.
 /// Whether `fd` has something to read, or its end, within `wait`.
 fn readable(fd: RawFd, wait: std::time::Duration) -> bool {
     let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
@@ -3407,6 +3421,7 @@ fn readable(fd: RawFd, wait: std::time::Duration) -> bool {
     unsafe { libc::poll(&mut p, 1, wait.as_millis() as i32) != 0 }
 }
 
+/// Reads one message header, picking up SCM_RIGHTS fds that came with it.
 fn recv_header(fd: RawFd) -> std::io::Result<([u8; 16], Option<RawFd>)> {
     let mut hdr = [0u8; 16];
     let mut got = 0usize;
@@ -3770,12 +3785,121 @@ fn selftest_idle_targets(device: &Device) -> Res<()> {
     let gone = [color, depth, kept].map(|id| !made(&s, id));
     let again = pass(&mut s, color, 2, 2, of(green))?;
     let warm = pass(&mut s, color, 2, 2, of(green))?;
-    s.drop_idle_targets(std::time::Duration::ZERO);
+    let twice = s.drop_idle_targets(std::time::Duration::ZERO);
     let loaded = pass(&mut s, kept, 1, 3, of(red))?;
     println!("idle targets: {} MB given back, a frame {:.1} ms, the one that makes them again {:.1} ms, the next {:.1} ms", dropped >> 20, first.2, again.2, warm.2);
     let seen = [stored, first, again, warm, loaded].map(|(a, b, _)| [a, b]);
-    if busy != 0 || gone != [true, true, false] || seen != [[blue; 2], [red; 2], [green; 2], [green; 2], [blue; 2]] {
-        return Err(format!("idle targets: {busy} bytes of busy ones dropped, gone {gone:?}, texels {seen:?}"));
+    if busy != 0 || twice != 0 || gone != [true, true, false] || seen != [[blue; 2], [red; 2], [green; 2], [green; 2], [blue; 2]] {
+        return Err(format!("idle targets: {busy} bytes of busy ones dropped, {twice} of ones made again, gone {gone:?}, texels {seen:?}"));
+    }
+    Ok(())
+}
+
+/// x86Sim: targets whose last pass to come in discarded them, and that hold what something else wrote all the same, keep
+/// their memory: the first queue's pass or copy waits for the second queue's discarding pass, so the GPU runs it last; and
+/// one face of a depth cube is discarded after another was stored.
+fn selftest_kept_targets(device: &Device) -> Res<()> {
+    const N: u64 = 512;
+    const ROW: u64 = N * 4;
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let tx = Mutex::new(tx);
+    let mut s = State::new(
+        device.clone(),
+        Arc::new(move |_, _, p| {
+            let _ = tx.lock().unwrap().send(p);
+        }),
+    )?;
+    s.handle(HELLO, &2u32.to_le_bytes(), None);
+    let (shown, passed, copied, from, cube, out) = (0x601u64, 0x602u64, 0x603u64, 0x604u64, 0x605u64, 0x606u64);
+    let (first, second, event) = (0x607u64, 0x608u64, 0x609u64);
+    for (id, kind, pf, samples, usage) in [(shown, 2u32, 80u32, 1u32, 5u64), (passed, 4, 80, 4, 4), (copied, 4, 80, 4, 4), (from, 4, 80, 4, 4), (cube, 5, 252, 1, 4)] {
+        let mut w = Wr::default();
+        w.u64(id).u32(kind).u32(pf).u64(N).u64(N).u64(1).u32(1).u32(samples).u64(1).u64(0x20).u64(usage).u32(0x05040302).u32(1);
+        if Rd::new(&s.handle(TEX_NEW, &w.0, None).unwrap()).i32() != 0 {
+            return Err(format!("kept targets: TEX_NEW {id:#x} failed"));
+        }
+    }
+    let mut w = Wr::default();
+    w.u64(out).u64(ROW * N).u64(0).u64(0).u32(0).u32(0);
+    s.handle(BUF_NEW, &w.0, None);
+    for (op, id) in [(QUEUE_NEW, first), (QUEUE_NEW, second), (EVENT_NEW, event)] {
+        let mut w = Wr::default();
+        w.u64(id);
+        s.handle(op, &w.0, None);
+    }
+    type Command = (u32, Vec<u8>);
+    // (texture, slice, load, store, clear, resolved into): load 1 Load, 2 Clear; store 0 DontCare, 1 Store, 3 StoreAndMultisampleResolve
+    type At = (u64, u32, u32, u32, [f64; 4], u64);
+    let none: At = (0, 0, 0, 0, [0.0; 4], 0);
+    let pass = |color: At, depth: At, samples: u64| -> Command {
+        let mut p = Wr::default();
+        for (t, slice, load, store, c, resolve) in std::iter::once(color).chain((1..MAX_COLOR).map(|_| none)).chain([depth, none]) {
+            p.u64(t).u32(0).u32(slice).u32(0).u32(load).u32(store).u32(0).f64(c[0]).f64(c[1]).f64(c[2]).f64(c[3]).u64(resolve).u32(0).u32(0);
+        }
+        p.u64(N).u64(N).u64(0).u64(samples);
+        (C_RENDER_PASS, p.0)
+    };
+    let read = |t: u64| -> Command {
+        let mut c = Wr::default();
+        c.u64(t).u32(0).u32(0).u64(0).u64(0).u64(0).u64(N).u64(N).u64(1).u64(out).u64(0).u64(ROW).u64(ROW * N);
+        (C_COPY_TB, c.0)
+    };
+    let at = |kind: u32, v: u64| -> Command {
+        let mut w = Wr::default();
+        w.u64(event).u64(v);
+        (kind, w.0)
+    };
+    let end = || -> Command { (C_RE_END, Vec::new()) };
+    let commit = |s: &mut State, queue: u64, commands: &[Command]| {
+        let mut w = Wr::default();
+        w.u64(queue).u64(0x60a).u32(commands.len() as u32).u32(0);
+        for (kind, body) in commands {
+            w.u32(*kind).u32(body.len() as u32).bytes(body);
+        }
+        s.handle(CB_COMMIT, &w.0, None);
+    };
+    let done = || -> Res<()> {
+        let p = rx.recv_timeout(std::time::Duration::from_secs(30)).map_err(err("kept targets completion"))?;
+        let mut r = Rd::new(&p);
+        match (r.u64(), r.u32()).1 {
+            4 => Ok(()),
+            status => Err(format!("kept targets: a command buffer ended with status {status}")),
+        }
+    };
+    let word = |s: &State| -> Res<u32> {
+        let c = s.buf(out)?.contents().ok_or("no contents")?.as_ptr();
+        // SAFETY: the buffer's first word, its command buffers complete.
+        Ok(unsafe { std::ptr::read_unaligned(c as *const u32) })
+    };
+    let (blue, green) = ([0.0, 0.0, 1.0, 1.0], [0.0, 1.0, 0.0, 1.0]);
+    commit(&mut s, first, &[pass((from, 0, 2, 1, blue, 0), none, 4), end()]);
+    done()?;
+    let mut copy = Wr::default();
+    copy.u64(from).u32(0).u32(0).u64(0).u64(0).u64(0).u64(N).u64(N).u64(1).u64(copied).u32(0).u32(0).u64(0).u64(0).u64(0);
+    let writes = [(passed, vec![pass((passed, 0, 2, 1, blue, 0), none, 4), end()]), (copied, vec![(C_COPY_TT, copy.0)])];
+    let mut seen = Vec::new();
+    for (n, (target, write)) in writes.into_iter().enumerate() {
+        let held: Vec<Command> = std::iter::once(at(C_WAIT, n as u64 + 1)).chain(write).collect();
+        commit(&mut s, first, &held);
+        commit(&mut s, second, &[pass((target, 0, 2, 0, green, 0), none, 4), end(), at(C_SIGNAL, n as u64 + 1)]);
+        done()?;
+        done()?;
+        s.drop_idle_targets(std::time::Duration::ZERO);
+        commit(&mut s, first, &[pass((target, 0, 1, 3, [0.0; 4], shown), none, 4), end(), read(shown)]);
+        done()?;
+        seen.push(word(&s)?);
+    }
+    for (face, store, depth) in [(0, 1, 0.25), (1, 0, 0.75)] {
+        commit(&mut s, first, &[pass(none, (cube, face, 2, store, [depth, 0.0, 0.0, 0.0], 0), 1), end()]);
+        done()?;
+    }
+    s.drop_idle_targets(std::time::Duration::ZERO);
+    commit(&mut s, first, &[read(cube)]);
+    done()?;
+    let face = f32::from_bits(word(&s)?);
+    println!("kept targets: after a pass of another queue {:#x}, a copy {:#x} (want 0xff0000ff), the cube's stored face {face} (want 0.25)", seen[0], seen[1]);
+    if seen != [0xff00_00ff; 2] || face != 0.25 {
+        return Err("kept targets: stored texels lost".into());
     }
     Ok(())
 }
@@ -3783,6 +3907,7 @@ fn selftest_idle_targets(device: &Device) -> Res<()> {
 /// Exercises the handlers on this GPU the way metalhostd drives them, with a memfd as the app's memory.
 pub fn selftest(device: &Device) -> Res<()> {
     selftest_idle_targets(device)?;
+    selftest_kept_targets(device)?;
     let (tx, rx) = std::sync::mpsc::channel::<(u32, Vec<u8>)>();
     let tx = Mutex::new(tx);
     let mut s = State::new(
