@@ -69,8 +69,10 @@ pub fn appimage() -> Option<PathBuf> {
 /// container, a pool worker, a hub started in the background) kept that call's FUSE server and mount for as long as
 /// it ran: dozens of mounts on a busy host, each server named after a CLI call long gone, and ending one ("a leaked
 /// `pool take`") took the mount from under the phone (#296). Everything runs from the payload AppRun copied out
-/// (X86SIM_APP), so both are made close-on-exec here, first thing: this process keeps its mount while it runs, what
-/// it starts does not. Nothing to do outside the AppImage (no APPDIR / X86SIM_APP) or with APPIMAGE_EXTRACT_AND_RUN.
+/// (X86SIM_APP), this process too, so both are closed here, first thing, and the mount goes: its FUSE server holds 1.2 MB,
+/// 21 to 24 after a version's first start, which copies the payload out, and an agent's MCP server or a hub runs for hours.
+/// (install_darling mounts the AppImage again for its copy.)
+/// Nothing to do outside the AppImage (no APPDIR / X86SIM_APP) or with APPIMAGE_EXTRACT_AND_RUN.
 pub fn release_appimage_fds() {
     let (Some(appdir), Some(_)) = (std::env::var_os("APPDIR"), std::env::var_os("X86SIM_APP")) else { return };
     // the runtime names it as $TMPDIR has it (maybe through links or ..), /proc resolved
@@ -82,13 +84,8 @@ pub fn release_appimage_fds() {
     for fd in fds {
         let Ok(target) = std::fs::read_link(format!("/proc/self/fd/{fd}")) else { continue };
         if appimage_fd(&target, &appdir, fd) {
-            // SAFETY: plain fcntl calls on a descriptor this process has open
-            unsafe {
-                let f = libc::fcntl(fd, libc::F_GETFD);
-                if f >= 0 {
-                    libc::fcntl(fd, libc::F_SETFD, f | libc::FD_CLOEXEC);
-                }
-            }
+            // SAFETY: a descriptor the runtime left open, which nothing in this process knows of
+            unsafe { libc::close(fd) };
         }
     }
 }
@@ -222,8 +219,7 @@ pub fn install_darling(say: &dyn Fn(&str)) -> Result<()> {
     say("Copying Darling out of the AppImage…");
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(stage.parent().unwrap())?;
-    // the mount this process started with is gone when it runs detached from the call that started it (a hub started in
-    // the background: release_appimage_fds): the AppImage is mounted again for the copy
+    // the mount this process started with is gone (release_appimage_fds): the AppImage is mounted again for the copy
     let mut mount = None;
     if !src.join("bin/darling").exists() {
         let (child, dir) = mount_appimage()?;
