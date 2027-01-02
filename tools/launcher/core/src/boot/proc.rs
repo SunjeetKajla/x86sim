@@ -217,11 +217,21 @@ pub fn nofile_limits() -> Option<(u64, u64)> {
 /// to twice that free for good; malloc_trim does not give back an arena's free end, but for the main one. A fixed
 /// threshold keeps large blocks in mappings of their own (as linux/mtlvk's tune_malloc). Its cost is their page faults
 /// at each use: a buffer used for every frame is better kept (share/video.rs `I420Scaler`).
-/// Not for the hub: NVIDIA's encoder runs in it, and a thread of libnvcuvid read a 2.3 MB block of its session after
-/// the session had freed it (driver 595.112.07). In a mapping of its own that block is gone at once: SIGSEGV.
 pub fn free_to_system() {
     // SAFETY: a plain libc call
     unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 256 << 10) };
+}
+
+/// The same for the hub, for whole pictures only (4 MB and up). NVIDIA's encoder runs in it, and a thread of libnvcuvid
+/// read a 2.3 MB block of its session after the session had freed it (driver 595.112.07): with a mapping of its own that
+/// block was gone at once, SIGSEGV. So smaller blocks stay in the heap, and the heap's free end stays too (glibc's own
+/// threshold for it, which goes back to 128 KB when the other one is set, had grown to 25 MB by the first picture).
+pub fn free_pictures_to_system() {
+    // SAFETY: plain libc calls
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 4 << 20);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 32 << 20);
+    }
 }
 
 pub fn kill(pid: u32, sig: i32) {
