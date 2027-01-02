@@ -526,12 +526,12 @@ std::atomic<u64> g_live_saved{0};
 constexpr u32 kLiveKeep = 8;
 static std::mutex g_live_mu;
 static bool g_live_aged;  // the file is this session's
+static bool live_grown(u64 blocks) { return live_on() && blocks >= g_live_saved.load() + 500; }
 static void save_live(Dynarmic::A64::Jit::SharedCode &sc, const char *why) {
-    if (!live_on()) return;
     const u64 n = Dynarmic::A64::Jit::GetSharedStats(sc).blocks;
-    if (n < g_live_saved.load() + 500) return;
+    if (!live_grown(n)) return;
     std::lock_guard lk(g_live_mu);
-    if (n < g_live_saved.load() + 500) return;  // another saver finished while we waited
+    if (!live_grown(n)) return;  // another saver finished while we waited
     std::string path = g_path.substr(0, g_path.size() - 4) + ".live";
     // Read again for each save, as most processes make one in their life: kept for the next, the history was 0.2 MB in a daemon
     // and 2.4 MB in SpringBoard, 25 MB a phone.
@@ -582,10 +582,13 @@ static bool autosave_on() {
 // with the boot's own page reads. During the session a save now waits for a quarter more blocks than the last one held
 // (at least kMinNewBlocks), so what a process writes stays within a few times its final file; the exit save keeps the
 // plain threshold, so nothing translated is lost.
+static bool grown(u64 blocks, bool exiting = false) {
+    const u64 saved = g_saved_blocks.load();
+    return autosave_on() && blocks >= saved + (exiting ? kMinNewBlocks : std::max(kMinNewBlocks, saved / 4));
+}
 static void save_if_grown(Dynarmic::A64::Jit::SharedCode &sc, const char *why, bool exiting = false) {
-    if (!autosave_on()) return;  // the image is loaded after the saver thread starts
-    const u64 n = Dynarmic::A64::Jit::GetSharedStats(sc).blocks, saved = g_saved_blocks.load();
-    if (n < saved + (exiting ? kMinNewBlocks : std::max(kMinNewBlocks, saved / 4))) return;
+    const u64 n = Dynarmic::A64::Jit::GetSharedStats(sc).blocks;
+    if (!grown(n, exiting)) return;
     timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     jitcache_try_save(sc);
@@ -618,32 +621,26 @@ void jitcache_set_shared(const std::shared_ptr<Dynarmic::A64::Jit::SharedCode> &
     g_shared = sp;
     g_saved_blocks = Dynarmic::A64::Jit::GetSharedStats(*sp).blocks;  // what the load brought in
     if (!g_uuid_ok || (!autosave_on() && !live_env())) return;
-    native_thread([] {
-        setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 19);
-        // Busy processes (SpringBoard, backboardd, Preferences) never stop translating entirely: "quiet" is under
-        // 500 new blocks per 10 s, and a save is forced every 120 s while the hot set keeps growing.
-        u64 last = 0;
-        int quiet = 0, since = 0;
-        for (;;) {
-            sleep(10);
-            auto sp = g_shared.lock();
-            if (!sp) return;
-            const u64 n = Dynarmic::A64::Jit::GetSharedStats(*sp).blocks;
-            quiet = n - last < 500 ? quiet + 1 : 0;
-            last = n;
-            since++;
-            if (quiet >= 2 || since >= 12) {
-                // With an AOT image we normally save only the live profile. Its own
-                // counter advances even when full-cache autosaves are disabled.
-                const u64 before = g_saved_blocks.load(), live_before = g_live_saved.load();
-                save_if_grown(*sp, quiet >= 2 ? "idle" : "periodic");
-                save_live(*sp, quiet >= 2 ? "idle" : "periodic");
-                if (g_saved_blocks.load() != before || g_live_saved.load() != live_before) {
-                    since = 0;
-                    malloc_trim(0);  // what a save worked with, 0.5 MB in a daemon: host.cpp's idle trim has been by then
-                }
-            }
-        }
+    // Busy processes (SpringBoard, backboardd, Preferences) never stop translating entirely: "quiet" is under
+    // 500 new blocks per 10 s, and a save is forced every 120 s while the hot set keeps growing.
+    every(10, [last = u64{0}, quiet = 0, since = 0]() mutable {
+        auto sp = g_shared.lock();
+        if (!sp) return;
+        const u64 n = Dynarmic::A64::Jit::GetSharedStats(*sp).blocks;
+        quiet = n - last < 500 ? quiet + 1 : 0;
+        last = n;
+        since++;
+        static std::atomic<bool> saving{false};
+        // With an AOT image we normally save only the live profile.
+        if ((quiet < 2 && since < 12) || !(grown(n) || live_grown(n)) || saving.exchange(true)) return;
+        since = 0;
+        native_thread([sp, why = quiet >= 2 ? "idle" : "periodic"] {  // (it may take long)
+            setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 19);
+            save_if_grown(*sp, why);
+            save_live(*sp, why);
+            malloc_trim(0);  // what a save worked with, 0.5 MB in a daemon: host.cpp's idle trim has been by then
+            saving = false;
+        });
     });
 }
 

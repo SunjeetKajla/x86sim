@@ -15,6 +15,7 @@
 #include <shared_mutex>
 #include <memory>
 #include <atomic>
+#include <functional>
 #include <utility>
 #include <thread>
 #include <system_error>
@@ -462,6 +463,8 @@ void native_thread(F f) {
     }
     pthread_sigmask(SIG_SETMASK, &old, nullptr);
 }
+// Runs `job` every `secs` seconds, in one thread for all such jobs: each thread costs a process some 65 KB. Nothing that takes long.
+void every(int secs, std::function<void()> job);
 // Speed 6: state that translated code addresses, at a fixed address (jit.cpp; shared AOT image).
 struct FixedData {
     alignas(64) unsigned char callbacks[256];  // the shared code's UserCallbacks object

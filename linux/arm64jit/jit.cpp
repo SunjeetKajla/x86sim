@@ -2,6 +2,9 @@
 // Native code may call back into guest code on the same thread (qsort comparators, pthread_once, TSD destructors...):
 // call() then runs a nested Jit::Run (re-entrant in our dynarmic fork) on a stack frame 128 bytes below the guest's
 // current SP and restores the full guest state afterwards.
+#include <deque>
+#include <condition_variable>
+#include <chrono>
 #include <dlfcn.h>
 #include <exception>
 #include <new>
@@ -1735,6 +1738,27 @@ __attribute__((constructor)) static void fatal_terminate_handler() {
 }
 thread_local bool g_non_darling_thread = false;
 std::atomic<int> g_native_threads{0};
+void every(int secs, std::function<void()> job) {
+    using Clock = std::chrono::steady_clock;
+    struct Job { std::chrono::seconds wait; std::function<void()> run; Clock::time_point due; };
+    struct Jobs { std::mutex mu; std::condition_variable added; std::deque<Job> all; };
+    static Jobs &jobs = *new Jobs;  // (never destroyed: the thread runs until the process has ended)
+    std::lock_guard l(jobs.mu);
+    const std::chrono::seconds wait(secs);
+    jobs.all.push_back({wait, std::move(job), Clock::now() + wait});
+    if (jobs.all.size() > 1) { jobs.added.notify_one(); return; }
+    native_thread([] {
+        std::unique_lock l(jobs.mu);
+        for (;;) {
+            Job &next = *std::min_element(jobs.all.begin(), jobs.all.end(), [](const Job &a, const Job &b) { return a.due < b.due; });
+            if (const auto due = next.due; Clock::now() < due) { jobs.added.wait_until(l, due); continue; }
+            l.unlock();
+            next.run();
+            l.lock();
+            next.due = Clock::now() + next.wait;
+        }
+    });
+}
 bool patch_report() {
     static const bool on = getenv("X86SIM_A64_PATCHES") && atoi(getenv("X86SIM_A64_PATCHES")) == 1;
     return on;
