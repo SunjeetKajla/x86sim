@@ -1128,6 +1128,12 @@ impl Default for BuildOpts {
     }
 }
 
+/// How many builders the host's free memory (MB) holds: one has up to 320 MB of its own, and 1 GB stays for the phone beside them
+/// and for this process, which has the plan. At least one: a build that is slow is better than none
+fn builders_that_fit(free_mb: f64) -> usize {
+    ((free_mb - 1024.0) / 320.0).max(1.0) as usize
+}
+
 struct Job {
     chunks: Vec<(String, u64, u64)>, // name, slot_off, slot_size
 }
@@ -1795,6 +1801,11 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on
     let room = (POOL_TOTAL - (64 << 10)).saturating_sub(pool_base) / POOL_REGION;
     // (before the chunks are dealt out: workers past the room still got chunks, and a pool region past its end)
     let mut w = opts.workers.clamp(1, 16).min(todo.len().max(1));
+    let fit = builders_that_fit(crate::limits::mem_available_mb());
+    if w > fit {
+        eprintln!("x86sim-aot: free memory for {fit} of {w} workers");
+        w = fit;
+    }
     if (w as u64) > room {
         if room == 0 {
             bail!("{POOL_FULL}: run a full rebuild (x86sim aot build --full)");
@@ -2694,6 +2705,11 @@ fn first_worker_error(work: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builders_follow_the_free_memory() {
+        assert_eq!([16_000.0, 3_000.0, 1_200.0, 0.0].map(builders_that_fit), [46, 6, 1, 1]);
+    }
 
     #[test]
     fn in_place_root_of_an_appimage_payload_is_its_data_dir() {
