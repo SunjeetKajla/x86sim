@@ -484,10 +484,10 @@ fn stub_sources(p: &Paths, uuid: &str) -> Vec<discover::Source> {
             .flatten()
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().starts_with(uuid) && e.file_name().to_string_lossy().ends_with(".stubs"))
-            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, std::fs::read_to_string(e.path()).ok().filter(|h| !h.trim().is_empty())?)))
             .max_by_key(|(t, _)| *t);
-        if let Some((_, f)) = newest {
-            hash = std::fs::read_to_string(f).unwrap_or_default();
+        if let Some((_, h)) = newest {
+            hash = h;
         }
     }
     let hash = hash.trim();

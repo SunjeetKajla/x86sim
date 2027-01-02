@@ -330,7 +330,8 @@ bool placement_claim(const Placement &p, int fd) {
     return true;
 }
 
-// The hash in the file at `path`; if there is none yet, `mine`, written there (unless it is 0). 0: neither could be done
+// The hash in the file at `path`; if there is none yet (or none in it, after a crash of the host), `mine`, written there (unless
+// it is 0). 0: neither could be done
 static unsigned long long recorded_hash(const std::string &path, unsigned long long mine) {
     auto read = [&] {
         unsigned long long h = 0;
@@ -344,10 +345,10 @@ static unsigned long long recorded_hash(const std::string &path, unsigned long l
     const std::string tmp = unique_tmp_path(path);
     const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
     if (fd < 0) return 0;
-    const bool ok = dprintf(fd, "%016llx\n", mine) == 17;
+    const bool ok = dprintf(fd, "%016llx\n", mine) == 17 && fdatasync(fd) == 0;
     close(fd);
-    if (ok) (void)!link(tmp.c_str(), path.c_str());  // (another process may have been first)
-    unlink(tmp.c_str());
+    // (another process may have been first: its file stays, unless there is no hash in it)
+    if (!ok || link(tmp.c_str(), path.c_str()) == 0 || read() || rename(tmp.c_str(), path.c_str()) != 0) unlink(tmp.c_str());
     return read();
 }
 
