@@ -59,11 +59,15 @@ struct FreeBlock { FreeBlock *next; u64 magic; };
 // (zero on free, Speed 13), so a block with the marker and anything else in its body is live and is freed as usual
 // (marked_free). The guest-code fast paths compare only the marker and leave a match to gh_free: they need no change.
 constexpr u64 kFreeMagic = 0x5f2c8e1d0a7b4f63ull;
+struct Batch { FreeBlock *head; uint32_t n; };
 struct Global {
     std::mutex mu;
-    FreeBlock *free = nullptr;
+    // What a thread gave back at once stays together and goes to the next that asks as it is: following a list of blocks that other
+    // threads wrote, with the lock held, took four threads in bursts 100 to 700 ns a block.
+    std::vector<Batch> batches;
+    FreeBlock *free = nullptr;  // single ones: what a clean-up left, and what was over when a batch was split
     u64 carve = 0, carve_end = 0;  // current chunk
-    u64 chunks = 0, nfree = 0;     // stats (memlog): chunks carved, blocks on the global list
+    u64 chunks = 0, nfree = 0;     // stats (memlog): chunks carved, blocks in batches and on the list
     std::vector<u64> released;     // free blocks whose pages were given back (no header written)
     u64 scavenged_at = 0;          // nfree after the last scavenge (skip a class until it grows)
 } g_global[kClasses];
@@ -83,7 +87,8 @@ struct Native {
     size_t (*size)(const void *);
 } d;
 
-uint32_t g_limit[kClasses];  // limit_for(c), for the guest-code fast paths
+uint32_t g_limit[kClasses];  // limit_for(c)
+constexpr uint32_t kGrowAfter = 16;  // flushes of a class
 u64 g_default_zone;          // malloc.cpp's guest-side default zone (Perf 17: malloc_default_zone / zone fast paths)
 struct Cache {
     // Perf 16: the first fields are read and written by the guest-code malloc/calloc/free fast paths
@@ -93,16 +98,22 @@ struct Cache {
     const uint8_t *class_of = g_class_of;
     const uint8_t *chunk_class = g_chunk_class;
     const uint32_t *class_size = g_class_size;
-    const uint32_t *limit = g_limit;
+    const uint32_t *limit = own_limit;
     const u64 *default_zone = &g_default_zone;
     uint8_t fills[kClasses] = {};  // refills so far (the batch doubles from 1 block)
     Cache *next = nullptr, **prev = nullptr;  // all thread caches (stats)
+    // Free blocks this thread keeps of each class: a quarter of limit_for at first, twice as many after every kGrowAfter flushes.
+    // Most threads of a phone did their work long ago, and sat on 18 MB; but where several allocate in bursts, they wait for each
+    // other at the shared lists with so few (4 threads: 20 -> 200 ns a block).
+    uint32_t own_limit[kClasses];
+    uint8_t flushes[kClasses] = {};
     Cache();
     ~Cache();
 };
 std::mutex g_caches_mu;
 Cache *g_caches;
 Cache::Cache() {
+    for (int c = 0; c < kClasses; c++) own_limit[c] = std::max(2u, g_limit[c] / 4);
     std::lock_guard l(g_caches_mu);
     next = g_caches; prev = &g_caches;
     if (g_caches) g_caches->prev = &next;
@@ -138,6 +149,22 @@ FreeBlock *refill(int c, uint32_t want, uint32_t *got) {
     Global &g = g_global[c];
     std::lock_guard l(g.mu);
     FreeBlock *head = nullptr; uint32_t n = 0;
+    if (!g.batches.empty()) {  // (one that is smaller will do)
+        Batch &b = g.batches.back();
+        head = b.head; n = b.n;
+        if (n > 2 * want) {  // its first blocks; the others stay one
+            FreeBlock *last = head;
+            for (uint32_t i = 1; i < want; i++) last = last->next;
+            b = {last->next, b.n - want};
+            last->next = nullptr; n = want;
+        } else {
+            for (; n > want; n--) { FreeBlock *over = head; head = over->next; over->next = g.free; g.free = over; }
+            g.batches.pop_back();
+        }
+        g.nfree -= n;
+        *got = n;
+        return head;
+    }
     while (n < want && g.free) { FreeBlock *b = g.free; g.free = b->next; b->next = head; head = b; n++; g.nfree--; }
     while (n < want && !g.released.empty()) {
         auto *b = (FreeBlock *)g.released.back(); g.released.pop_back();
@@ -167,10 +194,9 @@ void flush(int c, uint32_t keep) {
     FreeBlock *list = nullptr; uint32_t n = 0;
     while (tc.count[c] > keep) { FreeBlock *b = tc.head[c]; tc.head[c] = b->next; b->next = list; list = b; tc.count[c]--; n++; }
     if (!list) return;
-    FreeBlock *tail = list; while (tail->next) tail = tail->next;
     Global &g = g_global[c];
     std::lock_guard l(g.mu);
-    tail->next = g.free; g.free = list; g.nfree += n;
+    g.batches.push_back({list, n}); g.nfree += n;
 }
 Cache::~Cache() {
     for (int c = 0; c < kClasses; c++) flush(c, 0);
@@ -179,7 +205,7 @@ Cache::~Cache() {
     if (next) next->prev = prev;
 }
 
-// Gives back the pages of class c's global free list that lie wholly inside runs of adjacent free blocks.
+// Gives back the pages of class c's global free blocks that lie wholly inside runs of adjacent free blocks.
 void scavenge(int c) {
     Global &g = g_global[c];
     const u64 sz = g_class_size[c];
@@ -187,6 +213,8 @@ void scavenge(int c) {
     if (g.nfree * sz < 4096 || g.nfree < g.scavenged_at + g.scavenged_at / 4) return;
     std::vector<u64> v; v.reserve(g.nfree);
     for (FreeBlock *b = g.free; b; b = b->next) v.push_back((u64)b);
+    for (const Batch &batch : g.batches) for (FreeBlock *b = batch.head; b; b = b->next) v.push_back((u64)b);
+    std::vector<Batch>().swap(g.batches);
     std::sort(v.begin(), v.end());
     FreeBlock *keep = nullptr; u64 nkeep = 0;
     auto put = [&](u64 a) { auto *b = (FreeBlock *)a; b->next = keep; keep = b; nkeep++; };
@@ -247,7 +275,8 @@ void *small_alloc(int c) {
         uint32_t got;
         // Speed 10: the batch starts at one block and doubles per refill up to about 16 KB (it was always ~16 KB:
         // a thread that used a class once kept the rest touched and idle, up to 64 KB for the 32 KB class)
-        const uint32_t full = limit_for(c) / 2 + 1, want = std::min<uint32_t>(full, 1u << tc.fills[c]);
+        // ... and half the limit, no more: with the half that a flush leaves, a burst that fits comes back without another flush
+        const uint32_t full = tc.own_limit[c] / 2, want = std::min<uint32_t>(full, 1u << tc.fills[c]);
         if (want < full) tc.fills[c]++;
         b = refill(c, want, &got);
         if (!b) return nullptr;
@@ -340,7 +369,13 @@ void gh_free(void *p) {
         if (g_zero) zero_block((u64)p, g_class_size[c]);
         b->magic = kFreeMagic;
         b->next = tc.head[c]; tc.head[c] = b;
-        if (++tc.count[c] > limit_for(c)) flush(c, limit_for(c) / 2);
+        if (++tc.count[c] > tc.own_limit[c]) {
+            if (tc.own_limit[c] < g_limit[c] && ++tc.flushes[c] == kGrowAfter) {
+                tc.own_limit[c] = std::min(2 * tc.own_limit[c], g_limit[c]);
+                tc.flushes[c] = 0;
+            }
+            flush(c, tc.own_limit[c] / 2);
+        }
         return;
     }
     if ((u64)p >= kLo && (u64)p < kHi) {
