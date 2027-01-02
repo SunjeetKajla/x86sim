@@ -617,6 +617,7 @@ impl Streamer {
             let time_us = |t_ns: u64| if t_ns > 0 { t_ns / 1000 } else { t0.elapsed().as_micros() as u64 };
             let mut raw = sent.iter().position(|p| Arc::strong_count(p) == 1).and_then(|i| Arc::into_inner(sent.swap_remove(i))).unwrap_or_default();
             raw.clear();
+            sent.retain(|p| Arc::strong_count(p) > 1); // (a slow viewer may have needed many for a moment)
             let (ow, oh, fseq, t_ns, jpeg_rgb) = match codec {
                 Codec::Raw => {
                     let Some((ow, oh, fseq, t_ns)) = ring.latest_with(|f, px| {
