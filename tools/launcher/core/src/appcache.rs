@@ -36,6 +36,8 @@
 //!   are folded into one descriptor-only archive per program (`<uuid>-archive.<exe>.bin` / `.live`, read by hot.rs
 //!   like any training file, never loaded by libarm64jit) and then deleted: the hot set stays the same, minus blocks
 //!   at addresses no placed system file has any more (old app slots, which a new app may now occupy);
+//! - the current key's `.bin` files the same way once its image exists: programs then load that (after a first boot
+//!   without an image 1.7 GB of them stayed, of which the block lists are 212 MB);
 //! - files of other dyld caches (a replaced runtime), stale temp files, and (thorough mode) whole cache dirs of
 //!   runtimes that are gone, unused by any phone and untouched for 30 days.
 use crate::aot::{self, BuildOpts, Config, Lock, Paths, Progress, STUB_BASE};
@@ -639,7 +641,9 @@ pub fn collect_with(p: &Paths, cfg: &Config, thorough: bool, now: &HashSet<Strin
             }
             continue;
         }
-        if k == cur_key || k == ARCHIVE {
+        // with the current image there, a program loads that and no longer its .bin, whose block list is all that is still read
+        let unread = k == cur_key && rest.ends_with(".bin") && p.jc.join(&cur_image).exists();
+        if k == ARCHIVE || k == cur_key && !unread {
             continue;
         }
         if rest == "stubs" || rest == "stubcode" {
@@ -649,7 +653,7 @@ pub fn collect_with(p: &Paths, cfg: &Config, thorough: bool, now: &HashSet<Strin
         let ext = rest.rsplit('.').next().unwrap_or("");
         let exe = rest[..rest.len().saturating_sub(ext.len() + 1)].to_string();
         let fold_now = now.contains(&exe);
-        if !(ext == "bin" || ext == "live") || !(fold_now || thorough && older(&m, GRACE)) {
+        if !(ext == "bin" || ext == "live") || !(unread || fold_now || thorough && older(&m, GRACE)) {
             keys_left.insert(k.to_string());
             continue;
         }
@@ -774,6 +778,38 @@ fn stale_dirs(p: &Paths, c: &mut Collected) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recordings_keep_only_their_block_lists_once_the_image_is_there() {
+        let root = std::env::temp_dir().join(format!("x86sim-recordings-{}", std::process::id()));
+        let runtime = root.join("RuntimeRoot");
+        let caches = crate::dyldcache::Cache::cache_dir(&runtime);
+        let p = Paths::new(&root.join("jc-24B8117"));
+        std::fs::create_dir_all(&caches).unwrap();
+        std::fs::create_dir_all(&p.jc).unwrap();
+        let mut cache = vec![0u8; 0x200]; // a dyld cache with no image in it
+        cache[..7].copy_from_slice(b"dyld_v1");
+        std::fs::write(caches.join(crate::dyldcache::CACHE_NAME), cache).unwrap();
+        let cfg = Config { runtime_root: runtime, ..Config::default() };
+        let uuid = "0".repeat(32);
+        let image = key::image_name(&uuid, key::build_id(&p.jc.join("placement.txt")));
+        let of = |ext: &str| p.jc.join(image.replace(".aot", ext));
+        let (bin, live, archive) = (of(".App.bin"), of(".App.live"), p.jc.join(format!("{uuid}-{ARCHIVE}.App.bin")));
+        let blocks = [0x1_c000_0000, 0x1_c000_0040];
+        for f in [&bin, &live] {
+            write_archive(f, &uuid, &blocks, None).unwrap();
+        }
+        std::fs::File::options().append(true).open(&bin).unwrap().set_len(1 << 20).unwrap(); // (its code)
+
+        collect(&p, &cfg, false).unwrap();
+        assert!(bin.exists() && !archive.exists());
+        std::fs::write(p.jc.join(&image), "").unwrap();
+        collect(&p, &cfg, false).unwrap();
+        assert!(!bin.exists() && live.exists());
+        assert_eq!(crate::hot::read_descs(&archive).unwrap(), blocks);
+        assert_eq!(std::fs::metadata(&archive).unwrap().len(), 160 + 2 * 24);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn upkeep_only_plans_apps_present_on_this_device() {
