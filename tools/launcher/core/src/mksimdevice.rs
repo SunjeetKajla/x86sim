@@ -993,8 +993,9 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     if let Some(p) = crate::clock::boot(&dev)? {
         sim.put("X86SIM_A64_CLOCK", p.display().to_string());
     }
-    // two glibc malloc arenas for libarm64jit's process (one per thread kept tens of MB of freed JIT metadata)
-    sim.put("GLIBC_TUNABLES", ["glibc.malloc.arena_max=2:glibc.malloc.trim_threshold=1048576"].into_iter().chain(env.val("A64_GLIBC_TUNABLES_EXTRA")).collect::<Vec<_>>().join(":"));
+    // two glibc malloc arenas for libarm64jit's process (one per thread kept tens of MB of freed JIT metadata), and no stacks
+    // kept of threads that ended: glibc holds up to 40 MB of them in each process, 400 stacks in a phone (5 MB)
+    sim.put("GLIBC_TUNABLES", ["glibc.malloc.arena_max=2:glibc.malloc.trim_threshold=1048576:glibc.pthread.stack_cache_size=0"].into_iter().chain(env.val("A64_GLIBC_TUNABLES_EXTRA")).collect::<Vec<_>>().join(":"));
     sim.put("SIMFB_RING", ring.clone());
     // Core Animation without its generic shaders, as a retail Mac (retail/run.rs `gpu_env`): on a first start the render
     // server's first frame waited up to 8 s for one on Intel's Direct3D 12 driver. iOS only: not tried on the others
