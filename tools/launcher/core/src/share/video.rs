@@ -503,8 +503,7 @@ impl Streamer {
         self.want_key.store(true, Ordering::Relaxed);
     }
 
-    fn broadcast(&self, pkt: Vec<u8>, key: bool) {
-        let pkt = Arc::new(pkt);
+    fn broadcast(&self, pkt: Arc<Vec<u8>>, key: bool) {
         let mut subs = self.subs.lock().unwrap();
         let mut lost = false;
         subs.retain_mut(|s| {
@@ -551,6 +550,8 @@ impl Streamer {
         let (mut own, mut as_is) = (Vec::new(), false);
         let mut enc: Option<(H264, (u32, u32))> = None;
         let mut bs_buf: Vec<u8> = Vec::new();
+        // Raw: the pictures sent, each used again once every viewer has it (12.6 MB of new pages a frame otherwise)
+        let mut sent: Vec<Arc<Vec<u8>>> = Vec::new();
         let mut sent_seq = 0u64;
         let mut next_enc = Instant::now();
         let mut last_check = Instant::now();
@@ -614,7 +615,9 @@ impl Streamer {
             let (max_w, rot) = (self.key.width, tgt.rot);
             let started = Instant::now();
             let time_us = |t_ns: u64| if t_ns > 0 { t_ns / 1000 } else { t0.elapsed().as_micros() as u64 };
-            let mut raw = Vec::new();
+            let mut raw = sent.iter().position(|p| Arc::strong_count(p) == 1).and_then(|i| Arc::into_inner(sent.swap_remove(i))).unwrap_or_default();
+            raw.clear();
+            sent.retain(|p| Arc::strong_count(p) > 1); // (a slow viewer may have needed many for a moment)
             let (ow, oh, fseq, t_ns, jpeg_rgb) = match codec {
                 Codec::Raw => {
                     let Some((ow, oh, fseq, t_ns)) = ring.latest_with(|f, px| {
@@ -713,6 +716,10 @@ impl Streamer {
             }
             sent_seq = fseq;
             let len = pkt.len();
+            let pkt = Arc::new(pkt);
+            if codec == Codec::Raw {
+                sent.push(pkt.clone());
+            }
             self.broadcast(pkt, key);
             let mut st = self.stats.lock().unwrap();
             st.frames += 1;
