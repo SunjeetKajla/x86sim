@@ -19,6 +19,11 @@ if(X86SIM_JIT_LTO AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND X86SIM_LLD)
 	add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-flto=thin>)
 	add_link_options(-flto=thin -fuse-ld=lld)
 endif()
+# The big arrays (10 MB of them, hardly touched) go to a section of their own, .lbss. Among them, each of the small variables
+# had a page to itself: 20 KB more in every guest process.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+	add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-mcmodel=medium> $<$<COMPILE_LANGUAGE:C,CXX>:-mlarge-data-threshold=4096>)
+endif()
 add_subdirectory(${DYNARMIC_SRC} dynarmic EXCLUDE_FROM_ALL)
 add_executable(a64hugecopy a64hugecopy.c)
 add_library(arm64jit SHARED host.cpp atlas.cpp jit.cpp boundary.cpp handlers.cpp malloc.cpp objc.cpp gheap.cpp signals.cpp fp16.cpp stubdylib.cpp jitcache.cpp samepages.cpp dyldsim.cpp guestlibc.cpp swiftconf.cpp swiftscan.cpp astc.cpp lzfse.cpp audio.cpp clock.cpp gdbstub.cpp prof.cpp xnulog.cpp callconv.S)
