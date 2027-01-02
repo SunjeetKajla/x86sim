@@ -81,9 +81,27 @@ std::vector<Mapping> library_data(u64 *key, std::string *prefix, bool constants,
     return v;
 }
 
-// The pages of these mappings that are the process's own (written, so no longer the file's) and not empty
+// The mappings that the kernel empties at a fork, or when it needs memory: there the C library keeps the state of its random numbers
+// (getrandom). With a file's pages in their place it would stay, and a parent and its child draw the same numbers. nullopt: no telling
+std::optional<std::vector<Mapping>> wiped_memory() {
+    FILE *f = fopen("/proc/self/smaps", "re");
+    if (!f) return std::nullopt;
+    std::vector<Mapping> v;
+    char l[4600], r[5];
+    unsigned long a = 0, b = 0, x, y;
+    while (fgets(l, sizeof l, f)) {
+        if (sscanf(l, "%lx-%lx %4s", &x, &y, r) == 3) a = x, b = y;
+        else if (!strncmp(l, "VmFlags:", 8) && (strstr(l, " wf") || strstr(l, " dp"))) v.push_back({a, b, 0});
+    }
+    fclose(f);
+    return v;
+}
+
+// What goes into a file: the pages of these mappings that are the process's own (written, so no longer the file's) and not empty
 std::vector<u64> own_pages(const std::vector<Mapping> &v) {
     std::vector<u64> out;
+    const auto wiped = wiped_memory();
+    if (!wiped) return out;
     const int pm = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
     if (pm < 0) return out;
     static const char zero[kPage] = {};
@@ -98,6 +116,7 @@ std::vector<u64> own_pages(const std::vector<Mapping> &v) {
     close(pm);
     std::sort(out.begin(), out.end());  // (the setup's memory is among the files' mappings too, once it is shared)
     out.erase(std::unique(out.begin(), out.end()), out.end());
+    std::erase_if(out, [&](u64 p) { return std::any_of(wiped->begin(), wiped->end(), [p](const Mapping &m) { return m.a <= p && p < m.b; }); });
     return out;
 }
 
