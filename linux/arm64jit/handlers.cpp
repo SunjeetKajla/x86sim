@@ -453,7 +453,7 @@ static void vm_map_like(GuestThread &t, u32 i, u64 *ints, int addr_arg, int size
             munmap((void *)a, len4);
             *addrp = saved; ints[flags_arg] = f;
         }
-    }
+    } else if (addrp && (ints[flags_arg] & kOverwrite)) purgeable_forget(*addrp, ints[size_arg]);
     a64_ncall(g_thunks[i].native, ints, fps, &r);
     t.set_x(0, (u32)r.rax);
 }
@@ -609,7 +609,7 @@ static void h_vm_remap(GuestThread &t, u32 i) {
     u64 ints[16]; load_regs(t, ints);
     u64 sp = t.sp();
     ints[8] = GuestThread::rd<u64>(sp); ints[9] = GuestThread::rd<u64>(sp + 8); ints[10] = GuestThread::rd<uint32_t>(sp + 16);
-    purgeable_forget(ints[6], ints[2]);
+    purgeable_shared(ints[6], ints[2]);
     static const bool freeze = [] { const char *e = getenv("X86SIM_A64_REMAP_FREEZE"); return e && *e == '1'; }();
     const u64 src = ints[6] & ~0x3fffull, len = ((ints[6] + ints[2] + 0x3fff) & ~0x3fffull) - src;
     int prot = 0; bool priv = false;
@@ -675,6 +675,7 @@ static void h_mmap(GuestThread &t, u32 i) {
     // a fixed anonymous request (bmalloc zeroes and purges ranges by mapping fresh pages over them)
     if ((ints[3] & kFixed) && ints[1] && !(ints[0] & 0xfff)) {
         const u64 len4 = (ints[1] + 0xfff) & ~0xfffull;
+        purgeable_forget(ints[0], len4);
         if (anon_noreserve(ints[0], len4, ints[2], ints[3]) == (void *)ints[0]) { t.set_x(0, ints[0]); return; }
     }
     a64_ncall(g_thunks[i].native, ints, fps, &r);
@@ -688,7 +689,7 @@ static void h_purgable_control(GuestThread &t, u32 i) {
 }
 // mach_make_memory_entry[_64](task, size*, addr, prot, handle*, parent)
 static void h_memory_entry(GuestThread &t, u32 i) {
-    purgeable_forget(t.x(2), 1);
+    if (t.x(1)) purgeable_shared(t.x(2), std::max<u64>(GuestThread::rd<u64>(t.x(1)), 1));
     h_generic(t, i);
 }
 // mach_msg_overwrite(msg, option, send_size, rcv_size, rcv_name, timeout, notify, rcv_msg | uint rcv_limit)

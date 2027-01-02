@@ -6,6 +6,7 @@
 // Only such shared mappings are followed, as long as nobody else can have their pages: a memory entry or a remap of one ends it (the GPU keeps
 // the pages it was given). Everything else has Darling's answer.
 #include "a64.h"
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -13,36 +14,40 @@
 #include <mutex>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <vector>
 
 namespace a64 {
 namespace {
 using Clock = std::chrono::steady_clock;
 constexpr std::chrono::seconds kKeep{10};
 enum State { kNonvolatile = 0, kVolatile = 1, kEmpty = 2 };  // VM_PURGABLE_*
-struct Region { u64 end, inode; State state; Clock::time_point since; };
-struct Regions { std::mutex mu; std::map<u64, Region> at; pid_t pid = getpid(); };
+struct Region { u64 end, inode; State state; Clock::time_point since; bool shared = false; };  // shared: not emptied (again); kept until the program was told
+struct Regions {
+    std::mutex mu;
+    std::map<u64, Region> at;
+    std::atomic<pid_t> pid = getpid();
+    std::atomic<bool> any = false;  // (most processes never have such memory: nothing to look for then)
+    bool forking = false;
+};
 Regions &regions() { static Regions &r = *new Regions; return r; }
-// a forked child has the parent's memory and maybe its lock: nothing is followed there
+// A child of a fork that did not go through purgeable_fork_lock (a bare system call) may have the lock held for good: nothing is followed there
 bool own() { return regions().pid == getpid(); }
 
-// Calls f(start, end) for each writable mapping of the file `inode` in [a, b); with inode 0, returns the inode of the one at `a`
+// Calls f(start, end, inode) for each writable mapping of shared anonymous memory in [a, b)
 template <class F>
-u64 mappings(u64 a, u64 b, u64 inode, F f) {
+void mappings(u64 a, u64 b, F f) {
     FILE *m = fopen("/proc/self/maps", "re");
-    if (!m) return 0;
+    if (!m) return;
     char l[512];
-    u64 found = 0;
     while (fgets(l, sizeof l, m)) {
         unsigned long lo, hi, ino;
         char p[5];
-        if (sscanf(l, "%lx-%lx %4s %*x %*x:%*x %lu", &lo, &hi, p, &ino) != 4 || hi <= a) continue;
+        if (sscanf(l, "%lx-%lx %4s", &lo, &hi, p) != 3 || hi <= a) continue;
         if (lo >= b) break;
-        if (p[1] != 'w' || p[3] != 's' || !strstr(l, "/memfd:darling-shared-anonymous")) continue;
-        if (!inode) { found = lo == a ? ino : 0; break; }
-        if (ino == inode) f(lo < a ? a : lo, hi > b ? b : hi);
+        if (p[1] != 'w' || p[3] != 's' || !strstr(l, "/memfd:darling-shared-anonymous") || sscanf(l, "%*x-%*x %*s %*x %*x:%*x %lu", &ino) != 1) continue;
+        f(lo, hi, ino);
     }
     fclose(m);
-    return found;
 }
 
 std::map<u64, Region>::iterator find(Regions &r, u64 a) {
@@ -53,29 +58,80 @@ std::map<u64, Region>::iterator find(Regions &r, u64 a) {
 void purge_old() {
     Regions &r = regions();
     std::lock_guard l(r.mu);
-    for (auto &[a, g] : r.at) {
-        if (g.state != kVolatile || Clock::now() - g.since < kKeep) continue;
-        bool gone = true;
-        mappings(a, g.end, g.inode, [&](u64 lo, u64 hi) { gone = madvise((void *)lo, hi - lo, MADV_REMOVE) == 0 && gone; });
-        if (gone) g.state = kEmpty;
-        else g.since = Clock::now();
-    }
+    std::vector<std::map<u64, Region>::iterator> due;
+    for (auto i = r.at.begin(); i != r.at.end(); ++i)
+        if (i->second.state == kVolatile && Clock::now() - i->second.since >= kKeep) due.push_back(i);
+    if (due.empty()) return;
+    for (const auto &i : due) i->second.since = Clock::now();  // (one whose pages stay is looked at again later)
+    size_t n = 0;  // both are in the order of their addresses: one look at the mappings for all
+    mappings(due.front()->first, due.back()->second.end, [&](u64 lo, u64 hi, u64 inode) {
+        while (n < due.size() && due[n]->second.end <= lo) n++;
+        if (n == due.size() || hi <= due[n]->first || inode != due[n]->second.inode) return;
+        Region &g = due[n]->second;
+        // (told as empty as soon as anything is gone: a part may be locked)
+        if (madvise((void *)lo, hi - lo, MADV_REMOVE) == 0) g.state = kEmpty;
+    });
 }
 }  // namespace
 
 void purgeable_mapped(u64 a, u64 len) {
     if (!own()) return;
     Regions &r = regions();
-    const u64 inode = mappings(a, a + len, 0, [](u64, u64) {});
+    u64 inode = 0;
+    mappings(a, a + len, [&](u64 lo, u64, u64 ino) { if (lo == a) inode = ino; });
     std::lock_guard l(r.mu);
-    if (inode) r.at[a] = {a + len, inode, kNonvolatile, {}};
+    if (!inode) return;
+    r.at[a] = {a + len, inode, kNonvolatile, {}};
+    r.any = true;
 }
 
+// An emptied region is not forgotten: the program has not been told yet
 void purgeable_forget(u64 a, u64 len) {
-    if (!own()) return;
     Regions &r = regions();
+    if (!r.any || !own()) return;
     std::lock_guard l(r.mu);
-    for (auto i = r.at.begin(); i != r.at.end();) i = i->first < a + len && a < i->second.end ? r.at.erase(i) : std::next(i);
+    for (auto i = r.at.begin(); i != r.at.end();) {
+        if (i->first >= a + len || a >= i->second.end) { ++i; continue; }
+        const u64 start = i->first;
+        Region g = i->second;
+        i = r.at.erase(i);
+        if (g.state != kEmpty) continue;
+        g.shared = true;
+        if (a + len < g.end) r.at[a + len] = g;  // (after i, or i again: of a range below it)
+        if (start < a) { g.end = a; r.at[start] = g; }
+    }
+}
+
+static void mark_shared(Regions &r, u64 a, u64 len) {
+    for (auto i = r.at.begin(); i != r.at.end();) {
+        if (i->first >= a + len || a >= i->second.end) { ++i; continue; }
+        if (i->second.state != kEmpty) { i = r.at.erase(i); continue; }
+        (i++)->second.shared = true;
+    }
+}
+
+void purgeable_shared(u64 a, u64 len) {
+    Regions &r = regions();
+    if (!r.any || !own()) return;
+    std::lock_guard l(r.mu);
+    mark_shared(r, a, len);
+}
+
+void purgeable_fork_lock() {
+    Regions &r = regions();
+    if (!own()) return;
+    r.mu.lock();
+    r.forking = true;
+    mark_shared(r, 0, ~0ull);
+}
+
+// The child goes on with the same table: what was emptied before the fork is told to both
+void purgeable_fork_unlock(bool child) {
+    Regions &r = regions();
+    if (!r.forking) return;
+    r.forking = false;
+    if (child) r.pid = getpid();
+    r.mu.unlock();
 }
 
 bool purgeable_control(u64 a, int control, int *state) {
@@ -89,6 +145,7 @@ bool purgeable_control(u64 a, int control, int *state) {
     const State old = g.state;
     if (control == kSet) {
         const int want = *state & kStateMask;
+        if (want == kNonvolatile && g.shared) { r.at.erase(i); *state = old; return true; }  // told: Darling answers from now on
         if (want == kNonvolatile) g.state = kNonvolatile;
         else if (old == kNonvolatile) {
             g.state = kVolatile;
