@@ -396,7 +396,9 @@ size_t emit_guest_code(const std::string &name, uint32_t *out, u32 slow_thunk); 
 // (tools/launcher/core/src/placement.rs places files below it), so their blocks are in the image and the cache's import
 // stubs link to them there. Their code is the same in every process (stub_code_hash checks it, jitcache.cpp).
 constexpr u64 kStubBase = 0x2FFF00000ull, kStubSlot = 0x40000ull;
-u64 stub_code_hash();
+u64 stub_code_hash();       // each stub's name and __TEXT, header included
+u64 stub_code_only_hash();  // without the header, which also tells where data lies
+u64 stub_copies_code_only_hash(const std::string &dir, u64 full);  // of the copies in <dir>/stubs, if their stub_code_hash is `full`; else 0
 u64 stub_fixed_address(const char *install);  // 0: anywhere (X86SIM_A64_STUB_FIXED=0)
 void *gheap_thread_cache();  // Perf 16: this thread's gheap Cache (guest-code malloc fast paths)
 bool gheap_zeroes();

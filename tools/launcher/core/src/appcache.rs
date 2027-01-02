@@ -642,7 +642,7 @@ pub fn collect_with(p: &Paths, cfg: &Config, thorough: bool, now: &HashSet<Strin
         if k == cur_key || k == ARCHIVE {
             continue;
         }
-        if rest == "stubs" {
+        if rest == "stubs" || rest == "stubcode" {
             stubs.push((e.path(), k.to_string(), m));
             continue;
         }

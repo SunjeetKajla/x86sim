@@ -328,6 +328,27 @@ bool placement_claim(const Placement &p, int fd) {
     return true;
 }
 
+// The hash in the file at `path`; if there is none yet, `mine`, written there (unless it is 0). 0: neither could be done
+static unsigned long long recorded_hash(const std::string &path, unsigned long long mine) {
+    auto read = [&] {
+        unsigned long long h = 0;
+        if (FILE *f = fopen(path.c_str(), "r")) {
+            if (fscanf(f, "%llx", &h) != 1) h = 0;
+            fclose(f);
+        }
+        return h;
+    };
+    if (const unsigned long long h = read(); h || !mine) return h;
+    const std::string tmp = unique_tmp_path(path);
+    const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    if (fd < 0) return 0;
+    const bool ok = dprintf(fd, "%016llx\n", mine) == 17;
+    close(fd);
+    if (ok) (void)!link(tmp.c_str(), path.c_str());  // (another process may have been first)
+    unlink(tmp.c_str());
+    return read();
+}
+
 void jitcache_prepare(const std::string &cache_path, const std::string &exe) {
     // Speed 7: FastDispatch table per process: 256K entries (4 MB) for apps and backboardd, whose hot sets need it;
     // 64K (1 MB) for daemons. With 16K a phone's first minute took 1.7 s more CPU (32 instead of 30), and held as much after
@@ -416,27 +437,15 @@ void jitcache_try_load(Dynarmic::A64::Jit::SharedCode &shared) {
     if (jitcache_off()) return;
     // Perf 8: blocks of the libsystem stub dylibs (fixed in the cache window) are in the image and the .bin files. The
     // first process of a key records the stubs' code hash; one whose stubs differ neither loads nor saves.
+    // .stubs has the header in it, so an update of Darling that only moved some data (another size of an export's copy) left
+    // every process without the image, for good. What the blocks depend on is the code: its own hash is in .stubcode, recorded
+    // by a process that .stubs fits, or after an update from the copies of the stubs that .stubs was recorded with.
     {
-        const std::string hp = g_dir + "/" + g_key + ".stubs";
-        unsigned long long want = 0;
-        FILE *f = fopen(hp.c_str(), "r");
-        if (f && fscanf(f, "%llx", &want) != 1) want = 0;
-        if (f) fclose(f);
-        if (!want) {
-            const std::string tmp = unique_tmp_path(hp);
-            int wfd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-            if (wfd >= 0) {
-                if (FILE *w = fdopen(wfd, "w")) {
-                    fprintf(w, "%016llx\n", (unsigned long long)stub_code_hash());
-                    fclose(w);
-                } else {
-                    close(wfd);
-                }
-            }
-            if (link(tmp.c_str(), hp.c_str()) != 0 && (f = fopen(hp.c_str(), "r"))) { if (fscanf(f, "%llx", &want) != 1) want = 0; fclose(f); }
-            unlink(tmp.c_str());
-        }
-        if (want && want != stub_code_hash()) {
+        const std::string hp = g_dir + "/" + g_key + ".stubs", cp = g_dir + "/" + g_key + ".stubcode";
+        const unsigned long long want = recorded_hash(hp, stub_code_hash());
+        const bool fits = want == stub_code_hash();
+        const unsigned long long code = recorded_hash(cp, fits ? stub_code_only_hash() : stub_copies_code_only_hash(g_dir, want));
+        if (want && !fits && code != stub_code_only_hash()) {
             logf("jitcache: stub dylib code %016llx is not this key's %016llx: no image or .bin", (unsigned long long)stub_code_hash(), want);
             g_uuid_ok = false;
             return;
