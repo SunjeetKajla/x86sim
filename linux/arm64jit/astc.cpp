@@ -66,14 +66,15 @@ Context take_context(unsigned bx, unsigned by) {
     return Context(c);
 }
 void give_context(unsigned bx, unsigned by, Context c) {
-    static std::once_flag once;
-    std::call_once(once, [] {
-        every(30, [] {
-            std::lock_guard l(g_ctx_mu);
-            if (!std::exchange(g_ctx_used, false)) g_ctx_idle.clear();
-        });
-    });
     std::lock_guard l(g_ctx_mu);
+    static bool watched = false;
+    if (!std::exchange(watched, true)) {
+        every(30, [] {
+            std::vector<std::pair<u32, Context>> unused;  // (freed after the lock)
+            std::lock_guard l(g_ctx_mu);
+            if (!std::exchange(g_ctx_used, false)) unused.swap(g_ctx_idle);
+        });
+    }
     g_ctx_used = true;
     g_ctx_idle.emplace_back(bx << 8 | by, std::move(c));
 }
@@ -144,6 +145,9 @@ bool decode(GuestThread &t, u64 enc, u64 src, u64 dst, u64 flags, std::vector<ui
     return true;
 }
 }  // namespace
+
+void astc_fork_lock() { g_ctx_mu.lock(); }
+void astc_fork_unlock() { g_ctx_mu.unlock(); }
 
 void astc_prepare(const std::string &cache_path) {
     std::vector<u64> addrs;
