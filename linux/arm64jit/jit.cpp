@@ -1588,9 +1588,9 @@ void GuestThread::InterpreterFallback(u64 pc, size_t n) {
 }
 
 // "file+offset" of a guest address outside the shared cache (from /proc/self/maps), for crash reports.
-// "/memfd:libsystem_kernel.dylib (deleted)", or the phone's one copy, ".../x86sim-libsystem_kernel.dylib.0" (shared_file)
+// "/memfd:libsystem_kernel.dylib (deleted)", or the phones' one copy, ".../same/libsystem_kernel.dylib.0" (shared_file)
 static std::string stub_symbol(const char *path, u64 off) {
-    static constexpr char kShared[] = "/private/var/run/x86sim-";
+    static constexpr char kShared[] = "/same/";
     const char *shared = strstr(path, kShared);
     if (!shared && strncmp(path, "/memfd:", 7) != 0) return "";
     std::string file(shared ? shared + sizeof kShared - 1 : path + 7);
