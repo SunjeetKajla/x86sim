@@ -857,6 +857,10 @@ fn goodbye_on_signals() {
 /// `x86sim ctl mdnsresponder PATH [--phone NAME]`: serves until stopped; NAME is the phone's, for its host name on the
 /// network (host_label)
 pub fn run(path: &Path, phone: &str) -> std::io::Result<()> {
+    // one heap for all threads: each request has a thread for a moment, and glibc gave up to 12 of them a heap of their own,
+    // which kept 132 KB each
+    // SAFETY: a plain libc call
+    unsafe { libc::mallopt(libc::M_ARENA_MAX, 1) };
     goodbye_on_signals();
     let ifindex = default_ifindex();
     match std::fs::remove_file(path) {
