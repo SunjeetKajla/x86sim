@@ -109,6 +109,9 @@ Inside libarm64jit (`linux/arm64jit`):
   when a new runtime comes out (`X86SIM_A64_PATCHES=1` logs them for one process).
   `X86SIM_A64_DYLD_ROUTINES=0` keeps Apple's trie, string and code section routines (ours: `dyldsim.s`, `guest_strings.h`);
   `X86SIM_A64_DYLD_SCAN_VERIFY=1` also walks the loaded libraries that the scan index skips and logs a match among them.
+- `purgeable.cpp`: gives back memory a program marked volatile, and tells it so (`VM_PURGABLE_EMPTY`). When a new runtime comes
+  out, check that still nobody sends CoreData's `-[_PFResultArray _setPurgeable:]`: behind it CoreData marks its results and
+  does not look at the answer (no sender in iOS 26.5, 27.2 and 27.3, tvOS, watchOS and visionOS).
 - `atlas.cpp`: the compact image info ("atlas") a Mac's host dyld keeps for every process, written for
   `task_info(TASK_DYLD_INFO)` and dyld_sim's own struct, so Dyld.framework and CoreSymbolication find the process's
   images (`X86SIM_A64_ATLAS=0` publishes none; `X86SIM_A64_ATLAS_LOG=1` logs each one written).
