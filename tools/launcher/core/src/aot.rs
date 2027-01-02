@@ -519,7 +519,7 @@ pub fn plan(p: &Paths, cfg: &Config) -> Result<Plan> {
     // "hot" and "loaded" pick what phones have run; with no training yet (a fresh install) they would pick nothing, so
     // the first build translates everything
     let mut cfg = cfg.clone();
-    if hot.blocks.is_empty() && hot.live.is_empty() && cfg.scope != "all" {
+    if hot.total == 0 && cfg.scope != "all" {
         cfg.scope = "all".into();
     }
     let cfg = &cfg;
@@ -605,9 +605,8 @@ pub fn plan(p: &Paths, cfg: &Config) -> Result<Plan> {
             }
         })
         .collect();
-    // RAM 14: every hot block now sits in its chunk; the global copies (~13M blocks, ~250 MB) are not read again
-    hot.blocks = Vec::new();
-    hot.live = Vec::new();
+    // every hot block now sits in its chunk
+    hot.close();
     // scope
     let loaded: HashSet<String> = if cfg.scope == "loaded" { dependency_closure(&cache, &placed_deps) } else { HashSet::new() };
     if std::env::var_os("X86SIM_AOT_DEBUG").is_some() && cfg.scope == "hot" {
@@ -733,10 +732,9 @@ fn trim_to_slab(chunks: &mut Vec<PlanChunk>) -> bool {
     }
     // fixed part: app chunks (translated whole) and each library slot's alignment / margin over its blocks' bytes
     let mut fixed = 0u64;
-    // RAM 14: (rank, chunk) in 8 bytes, the bytes per block looked up per chunk, sorted in place: the (rank, chunk,
-    // bytes) triples and the stable sort's buffer took ~470 MB at every boot's upkeep (13M hot blocks). Ties keep
-    // chunk order, as the stable sort did.
-    let mut cand: Vec<(u32, u32)> = vec![];
+    // (rank, chunk, how many): a chunk's blocks are sorted by rank (Hot::in_ranges), and there are few ranks. One entry a
+    // block took 100 MB at every boot's upkeep (13M hot blocks). Ties keep chunk order.
+    let mut cand: Vec<(u32, usize, usize)> = vec![];
     let mut per = vec![0f64; chunks.len()];
     for (i, c) in chunks.iter().enumerate() {
         if whole_static(c) || c.hot.is_empty() {
@@ -745,19 +743,18 @@ fn trim_to_slab(chunks: &mut Vec<PlanChunk>) -> bool {
         }
         per[i] = c.est_hot as f64 / c.hot.len() as f64 * 9.0 / 8.0;
         fixed += c.want.saturating_sub(c.est_hot + c.est_hot / 8);
-        cand.extend(c.hot.iter().map(|h| (h.1, i as u32)));
+        cand.extend(c.hot.chunk_by(|a, b| a.1 == b.1).map(|run| (run[0].1, i, run.len())));
     }
-    cand.sort_unstable_by_key(|&(r, i)| (std::cmp::Reverse(r), i));
+    cand.sort_unstable_by_key(|&(r, i, _)| (std::cmp::Reverse(r), i));
     let mut left = room.saturating_sub(fixed) as f64;
     let mut keep = vec![0usize; chunks.len()];
     let mut cut_rank = 0;
-    for &(r, i) in &cand {
-        let (i, b) = (i as usize, per[i as usize]);
-        if left < b {
+    for (r, i) in cand.iter().flat_map(|&(r, i, n)| std::iter::repeat_n((r, i), n)) {
+        if left < per[i] {
             cut_rank = r;
             break;
         }
-        left -= b;
+        left -= per[i];
         keep[i] += 1;
     }
     let before: usize = chunks.iter().map(|c| c.hot.len()).sum();
@@ -2953,7 +2950,7 @@ mod tests {
             build: 0,
             image_name: "i.aot".into(),
             chunks: vec![c.clone()],
-            hot: Hot { blocks: vec![], files: 0, total: 0, live: vec![] },
+            hot: Hot::default(),
         };
         assert_eq!(chunk_state(&p, &p.load_manifest(), &c).0, "missing");
         let why: BTreeMap<String, String> = [(c.src.name.clone(), "entries".to_string())].into();
@@ -3049,7 +3046,7 @@ mod tests {
         // image assembled at 10
         let due = |chunks: &[(&str, &str, u64, usize)]| {
             let mut m = Manifest { image: Some(Image { file: "i.aot".into(), chunks: chunks.len(), built_at: 10, ..Default::default() }), ..Default::default() };
-            let mut pl = Plan { cfg: Config::default(), cache_uuid: String::new(), build: 0, image_name: "i.aot".into(), chunks: vec![], hot: Hot { blocks: vec![], files: 0, total: 0, live: vec![] } };
+            let mut pl = Plan { cfg: Config::default(), cache_uuid: String::new(), build: 0, image_name: "i.aot".into(), chunks: vec![], hot: Hot::default() };
             for &(name, key, built_at, hot) in chunks {
                 m.chunks.insert(name.into(), ChunkRec { name: name.into(), key: key.into(), ident: "u.1".into(), file: Some("c.aotc".into()), state: "built".into(), built_at, ..Default::default() });
                 let kind = if name.starts_with("Containers/") { Kind::App } else { Kind::Cache };
