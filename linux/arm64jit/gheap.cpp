@@ -104,7 +104,7 @@ struct Cache {
     Cache *next = nullptr, **prev = nullptr;  // all thread caches (stats)
     // Free blocks this thread keeps of each class: a quarter of limit_for at first, twice as many after every kGrowAfter flushes.
     // Most threads of a phone did their work long ago, and sat on 18 MB; but where several allocate in bursts, they wait for each
-    // other at the shared lists with so few (4 threads: 20 -> 200 ns a block).
+    // other at the shared lists with so few (4 threads: 20 -> 200 ns a block). None of 4 KB and more at first: each keeps a page for its link.
     uint32_t own_limit[kClasses];
     uint8_t flushes[kClasses] = {};
     Cache();
@@ -113,7 +113,7 @@ struct Cache {
 std::mutex g_caches_mu;
 Cache *g_caches;
 Cache::Cache() {
-    for (int c = 0; c < kClasses; c++) own_limit[c] = std::max(2u, g_limit[c] / 4);
+    for (int c = 0; c < kClasses; c++) own_limit[c] = g_class_size[c] < 4096 ? std::max(2u, g_limit[c] / 4) : 0;
     std::lock_guard l(g_caches_mu);
     next = g_caches; prev = &g_caches;
     if (g_caches) g_caches->prev = &next;
@@ -270,7 +270,7 @@ void *small_alloc(int c) {
         // Speed 10: the batch starts at one block and doubles per refill up to about 16 KB (it was always ~16 KB:
         // a thread that used a class once kept the rest touched and idle, up to 64 KB for the 32 KB class)
         // ... and half the limit, no more: with the half that a flush leaves, a burst that fits comes back without another flush
-        const uint32_t full = tc.own_limit[c] / 2, want = std::min<uint32_t>(full, 1u << tc.fills[c]);
+        const uint32_t full = std::max(1u, tc.own_limit[c] / 2), want = std::min<uint32_t>(full, 1u << tc.fills[c]);
         if (want < full) tc.fills[c]++;
         b = refill(c, want, &got);
         if (!b) return nullptr;
@@ -365,7 +365,7 @@ void gh_free(void *p) {
         b->next = tc.head[c]; tc.head[c] = b;
         if (++tc.count[c] > tc.own_limit[c]) {
             if (tc.own_limit[c] < g_limit[c] && ++tc.flushes[c] == kGrowAfter) {
-                tc.own_limit[c] = std::min(2 * tc.own_limit[c], g_limit[c]);
+                tc.own_limit[c] = std::min(std::max(1u, 2 * tc.own_limit[c]), g_limit[c]);
                 tc.flushes[c] = 0;
             }
             flush(c, tc.own_limit[c] / 2);
