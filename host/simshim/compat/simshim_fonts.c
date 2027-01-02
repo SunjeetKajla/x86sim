@@ -28,7 +28,7 @@ static bool from_gsfont(const void* caller)
 
 static CFStringRef shim_join(CFAllocatorRef allocator, CFArrayRef parts, CFStringRef between)
 {
-	if (!from_gsfont(__builtin_return_address(0)) || CFArrayGetCount(parts) != 2 || CFStringGetLength(between))
+	if (CFArrayGetCount(parts) != 2 || CFStringGetLength(between) || !from_gsfont(__builtin_return_address(0)))
 		return g_join(allocator, parts, between);
 	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 	static CFStringRef root;
