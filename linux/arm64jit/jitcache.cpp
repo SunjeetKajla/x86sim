@@ -20,6 +20,7 @@
 // stay valid when prelude_size matches. FastDispatch is cleared and refills on use.
 #include "a64.h"
 #include "live_profile.h"
+#include <malloc.h>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <algorithm>
@@ -524,7 +525,7 @@ std::atomic<u64> g_live_saved{0};
 // (WebContent) share the file: the last writer's view wins.
 constexpr u32 kLiveKeep = 8;
 static std::mutex g_live_mu;
-static live::Profile *g_live_set;  // session history, aged only at its first read
+static bool g_live_aged;  // the file is this session's
 static void save_live(Dynarmic::A64::Jit::SharedCode &sc, const char *why) {
     if (!live_on()) return;
     const u64 n = Dynarmic::A64::Jit::GetSharedStats(sc).blocks;
@@ -532,20 +533,19 @@ static void save_live(Dynarmic::A64::Jit::SharedCode &sc, const char *why) {
     std::lock_guard lk(g_live_mu);
     if (n < g_live_saved.load() + 500) return;  // another saver finished while we waited
     std::string path = g_path.substr(0, g_path.size() - 4) + ".live";
-    if (!g_live_set) {
-        g_live_set = new live::Profile;
-        if (FILE *f = fopen(path.c_str(), "rb")) {
-            uint8_t h[160];
-            u64 m = 0;
-            if (fread(h, 1, 160, f) == 160 && !memcmp(h, "A64JC06", 8) && (memcpy(&m, h + 40, 8), m < (1u << 26))) {
-                *g_live_set = live::read(f, m, h[48] == 2, kLiveKeep);
-            }
-            fclose(f);
-        }
+    // Read again for each save, as most processes make one in their life: kept for the next, the history was 0.2 MB in a daemon
+    // and 2.4 MB in SpringBoard, 25 MB a phone.
+    live::Profile history;
+    if (FILE *f = fopen(path.c_str(), "rb")) {
+        uint8_t h[160];
+        u64 m = 0;
+        if (fread(h, 1, 160, f) == 160 && !memcmp(h, "A64JC06", 8) && (memcpy(&m, h + 40, 8), m < (1u << 26)))
+            history = live::read(f, m, h[48] == 2, kLiveKeep, g_live_aged);
+        fclose(f);
     }
     auto translated = Dynarmic::A64::Jit::GetDynamicDescriptors(sc, kCacheLo, kCacheHi);
     auto used = Dynarmic::A64::Jit::GetUsedImageDescriptors(sc, kCacheLo, kCacheHi);
-    live::merge(*g_live_set, std::move(translated), std::move(used));
+    live::merge(history, std::move(translated), std::move(used));
     const std::string tmp = unique_tmp_path(path);
     int wfd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
     if (wfd < 0) return;
@@ -555,16 +555,17 @@ static void save_live(Dynarmic::A64::Jit::SharedCode &sc, const char *why) {
     memcpy(h, "A64JC06", 8);
     memcpy(h + 8, g_uuid, 16);
     memcpy(h + 24, &g_build, 8);
-    const u64 cnt = g_live_set->size();
+    const u64 cnt = history.size();
     memcpy(h + 40, &cnt, 8);
     h[48] = 2;
     size_t live_n = 0, cur = 0;
-    const bool ok = fwrite(h, 1, sizeof h, f) == sizeof h && live::write(f, *g_live_set, live_n, cur);
+    const bool ok = fwrite(h, 1, sizeof h, f) == sizeof h && live::write(f, history, live_n, cur);
     const bool flushed = fflush(f) == 0;
     const bool closed = fclose(f) == 0;
     if (ok && flushed && closed && rename(tmp.c_str(), path.c_str()) == 0) {
         g_live_saved = n;
-        logf("jitcache: %s live save: %zu descriptors (%zu used this session, %zu ever translated live) to %s", why, g_live_set->size(), cur, live_n, path.c_str());
+        g_live_aged = true;
+        logf("jitcache: %s live save: %zu descriptors (%zu used this session, %zu ever translated live) to %s", why, history.size(), cur, live_n, path.c_str());
     } else {
         unlink(tmp.c_str());
     }
@@ -643,7 +644,10 @@ void jitcache_set_shared(const std::shared_ptr<Dynarmic::A64::Jit::SharedCode> &
                 const u64 before = g_saved_blocks.load(), live_before = g_live_saved.load();
                 save_if_grown(*sp, quiet >= 2 ? "idle" : "periodic");
                 save_live(*sp, quiet >= 2 ? "idle" : "periodic");
-                if (g_saved_blocks.load() != before || g_live_saved.load() != live_before) since = 0;
+                if (g_saved_blocks.load() != before || g_live_saved.load() != live_before) {
+                    since = 0;
+                    malloc_trim(0);  // what a save worked with, 0.5 MB in a daemon: host.cpp's idle trim has been by then
+                }
             }
         }
     }).detach();

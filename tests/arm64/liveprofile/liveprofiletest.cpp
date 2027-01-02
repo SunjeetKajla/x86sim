@@ -11,10 +11,10 @@
 
 using namespace a64::live;
 
-static Profile load(std::vector<Record> disk, bool v2, size_t count) {
+static Profile load(std::vector<Record> disk, bool v2, size_t count, bool same_session = false) {
     auto *f = fmemopen(disk.data(), disk.size() * sizeof(Record), "rb");
     CHECK(f);
-    auto p = read(f, count, v2, 8);
+    auto p = read(f, count, v2, 8, same_session);
     std::fclose(f);
     return p;
 }
@@ -44,6 +44,7 @@ int main() {
             std::erase_if(expected, [](auto &kv) { return ++kv.second.age > 8; });
         }
         for (int save = 0; save < 3; ++save) {
+            if (save) p = load(disk, true, disk.size(), true);  // a later save of a session reads its own file, and ages nothing
             Descriptors translated, used;
             for (int i = 0; i < 500; ++i) {
                 const auto a = rng() % 5000, b = rng() % 5000;
