@@ -1591,7 +1591,8 @@ void GuestThread::InterpreterFallback(u64 pc, size_t n) {
 // "/memfd:libsystem_kernel.dylib (deleted)", or the phones' one copy, ".../same/libsystem_kernel.dylib.0" (shared_file)
 static std::string stub_symbol(const char *path, u64 off) {
     static constexpr char kShared[] = "/same/";
-    const char *shared = strstr(path, kShared);
+    const char *shared = nullptr;
+    for (const char *p = path; (p = strstr(p, kShared)); p++) shared = p;  // (the last: a folder above may have that name too)
     if (!shared && strncmp(path, "/memfd:", 7) != 0) return "";
     std::string file(shared ? shared + sizeof kShared - 1 : path + 7);
     if (auto end = shared ? file.rfind('.') : file.find(" (deleted)"); end != std::string::npos) file.resize(end);
