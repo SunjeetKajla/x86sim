@@ -1922,9 +1922,15 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
     // Speed 6: launchd_sim turns ASLR off for the processes it spawns (personality is inherited across fork/exec;
     // only the simulator's jobs, not the host). Same library and code cache address in every process -> they share
     // one relocated AOT image. X86SIM_A64_NOASLR=0 keeps ASLR.
+    // It was itself started with ASLR, so it starts itself once more: with its libraries elsewhere it could not use the image (6 MB of
+    // its own translations) nor the pages the others share.
+    bool again = false;
     if (const char *b = strrchr(exe.c_str(), '/'); !strcmp(b ? b + 1 : exe.c_str(), "launchd_sim") &&
-                                                    !(getenv("X86SIM_A64_NOASLR") && atoi(getenv("X86SIM_A64_NOASLR")) == 0))
+                                                    !(getenv("X86SIM_A64_NOASLR") && atoi(getenv("X86SIM_A64_NOASLR")) == 0)) {
+        again = !(personality(0xffffffff) & ADDR_NO_RANDOMIZE);
         personality(personality(0xffffffff) | ADDR_NO_RANDOMIZE);
+        again = again && (personality(0xffffffff) & ADDR_NO_RANDOMIZE);  // (a container may forbid it)
+    }
     // X86SIM_A64_SLIM_PARK=substr[,substr]: park matching executables before dyld/JIT so SpringBoard's
     // RunningBoard assertions stay satisfied (process alive) without translating Spotlight/WidgetRenderer
     // (~0.5–1.5 GB PSS each). Replaces the kill-every-5s slim-reaper thrash.
@@ -1951,6 +1957,10 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
         int fd = d_open(exe.c_str(), O_RDONLY);
         if (fd >= 0) close(fd);
         else exe = "/Volumes/SystemRoot" + exe;
+    }
+    if (again) {
+        ((int (*)(const char *, char *const *, char *const *))dsym("execve"))(exe.c_str(), argv, envp);
+        logf("could not start again without ASLR");
     }
     drop_dac_caps(exe);
 
