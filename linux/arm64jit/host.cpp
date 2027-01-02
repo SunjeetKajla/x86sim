@@ -1699,6 +1699,7 @@ static void heap_trim(double cpu_ms) {
     if (cpu_ms - trimmed_at < kHeapTrimCpu) return;
     Dynarmic::A64::Jit::DropScratch();
     dyld_scan_forget();
+    gheap_trim();
     malloc_trim(0);
     trimmed_at = cpu_ms;
 }

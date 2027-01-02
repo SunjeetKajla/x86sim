@@ -206,11 +206,12 @@ Cache::~Cache() {
 }
 
 // Gives back the pages of class c's global free blocks that lie wholly inside runs of adjacent free blocks.
-void scavenge(int c) {
+// `all`: however little was freed since the last time.
+void scavenge(int c, bool all = false) {
     Global &g = g_global[c];
     const u64 sz = g_class_size[c];
     std::lock_guard l(g.mu);
-    if (g.nfree * sz < 4096 || g.nfree < g.scavenged_at + g.scavenged_at / 4) return;
+    if (g.nfree * sz < 4096 || (!all && g.nfree < g.scavenged_at + g.scavenged_at / 4)) return;
     std::vector<u64> v; v.reserve(g.nfree);
     for (FreeBlock *b = g.free; b; b = b->next) v.push_back((u64)b);
     for (const Batch &batch : g.batches) for (FreeBlock *b = batch.head; b; b = b->next) v.push_back((u64)b);
@@ -297,6 +298,7 @@ void *large_alloc(size_t size, size_t align) {
 void gheap_set_native(void (*nfree)(void *), size_t (*nsize)(const void *)) { d.free = nfree; d.size = nsize; }
 
 void *gheap_thread_cache() { return &t_cache; }
+void gheap_trim() { for (int c = 0; c < kClasses; c++) scavenge(c, true); }
 bool gheap_zeroes() { return g_zero; }
 void gheap_set_default_zone(u64 z) { g_default_zone = z; }
 

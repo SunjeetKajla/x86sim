@@ -406,6 +406,7 @@ u64 stub_code_hash();       // each stub's name and __TEXT, header included
 u64 stub_code_only_hash();  // without the header, which also tells where data lies
 u64 stub_copies_code_only_hash(const std::string &dir, u64 full);  // of the copies in <dir>/stubs, if their stub_code_hash is `full`; else 0
 u64 stub_fixed_address(const char *install);  // 0: anywhere (X86SIM_A64_STUB_FIXED=0)
+void gheap_trim();             // an idle process: gives back every free page that is not in a thread's cache
 void *gheap_thread_cache();  // Perf 16: this thread's gheap Cache (guest-code malloc fast paths)
 bool gheap_zeroes();
 void gheap_set_default_zone(u64 z);
