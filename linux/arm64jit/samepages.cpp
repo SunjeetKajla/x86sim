@@ -29,7 +29,7 @@
 namespace a64 {
 namespace {
 constexpr u64 kPage = 4096;
-struct Mapping { u64 a, b; int prot; };
+struct Mapping { u64 a, b; int prot; bool unnamed = false; };  // unnamed: no file behind it
 struct Header { char magic[8]; u64 pages; };  // then the pages' addresses, ascending, and from the next page on their bytes
 constexpr char kMagic[8] = {'A', '6', '4', 'S', 'A', 'M', 'E', '1'};
 u64 data_at(u64 pages) { return (sizeof(Header) + pages * 8 + kPage - 1) & ~(kPage - 1); }
@@ -75,7 +75,7 @@ std::vector<Mapping> library_data(u64 *key, std::string *prefix, bool constants,
         const bool unnamed = !constants && !ino && (!path || !name[0]) && b - a < (32u << 20) && !holds(a, b, stack) && !holds(a, b, thread);
         if ((!file && !unnamed) || r[0] != 'r' || r[3] != 'p' || (code && !(constants && cache))) continue;
         if ((!code && b - a > (constants ? 256u : 64u) << 20) || (constants && write && !all_data && !(cache && cache_data))) continue;
-        v.push_back({a, b, PROT_READ | (write ? PROT_WRITE : 0) | (code ? PROT_EXEC : 0)});
+        v.push_back({a, b, PROT_READ | (write ? PROT_WRITE : 0) | (code ? PROT_EXEC : 0), unnamed});
     }
     fclose(f);
     return v;
@@ -97,13 +97,11 @@ std::optional<std::vector<Mapping>> wiped_memory() {
     return v;
 }
 
-// What goes into a file: the pages of these mappings that are the process's own (written, so no longer the file's) and not empty
-std::vector<u64> own_pages(const std::vector<Mapping> &v) {
-    std::vector<u64> out;
-    const auto wiped = wiped_memory();
-    if (!wiped) return out;
+// Calls f(mapping, page, its entry in the page map, whether it is empty) for the pages of these mappings that are not a file's (any more)
+template <class F>
+void each_own_page(const std::vector<Mapping> &v, F f) {
     const int pm = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
-    if (pm < 0) return out;
+    if (pm < 0) return;
     static const char zero[kPage] = {};
     std::vector<u64> e;
     for (const Mapping &m : v) {
@@ -111,13 +109,29 @@ std::vector<u64> own_pages(const std::vector<Mapping> &v) {
         const ssize_t n = (ssize_t)(e.size() * 8);
         if (pread(pm, e.data(), n, (off_t)(m.a / kPage * 8)) != n) continue;
         for (size_t i = 0; i < e.size(); i++)
-            if ((e[i] >> 63) && !(e[i] >> 61 & 1) && memcmp((void *)(m.a + i * kPage), zero, kPage)) out.push_back(m.a + i * kPage);
+            if ((e[i] >> 63) && !(e[i] >> 61 & 1)) f(m, m.a + i * kPage, e[i], !memcmp((void *)(m.a + i * kPage), zero, kPage));
     }
     close(pm);
+}
+
+// What goes into a file: the own pages of these mappings that are not empty
+std::vector<u64> own_pages(const std::vector<Mapping> &v) {
+    std::vector<u64> out;
+    const auto wiped = wiped_memory();
+    if (!wiped) return out;
+    each_own_page(v, [&](const Mapping &, u64 page, u64, bool empty) { if (!empty) out.push_back(page); });
     std::sort(out.begin(), out.end());  // (the setup's memory is among the files' mappings too, once it is shared)
     out.erase(std::unique(out.begin(), out.end()), out.end());
     std::erase_if(out, [&](u64 p) { return std::any_of(wiped->begin(), wiped->end(), [p](const Mapping &m) { return m.a <= p && p < m.b; }); });
     return out;
+}
+
+// Gives back the pages without a name that only hold zeros: the start of the libraries wrote those to their tables and malloc's, 40 KB in
+// each process. Bit 56: this process's alone. The kernel's shared zero page does not have it, and costs nothing.
+void drop_empty_pages(const std::vector<Mapping> &v) {
+    each_own_page(v, [](const Mapping &m, u64 page, u64 entry, bool empty) {
+        if (m.unnamed && empty && (entry >> 56 & 1)) madvise((void *)page, kPage, MADV_DONTNEED);
+    });
 }
 
 // A new file at `path`, whole from the moment it is there. `write`: fills it, false if that failed.
@@ -229,6 +243,8 @@ void share_same_pages(bool constants) {
     std::string prefix;
     std::vector<Mapping> maps = library_data(&key, &prefix, constants, alone, quiet);
     if (prefix.empty()) return;
+    // Before the first page is shared, never after: where a file is mapped by then, a page given back comes back with the file's bytes
+    if (!constants && quiet) drop_empty_pages(maps);
     if (constants && alone) {  // what was added since
         maps.push_back({(u64)&fixed_data(), (u64)&fixed_data() + kPage, PROT_READ | PROT_WRITE});
         for (const auto &[a, b] : setup_memory()) maps.push_back({a & ~(kPage - 1), (b + kPage - 1) & ~(kPage - 1), PROT_READ | PROT_WRITE});
