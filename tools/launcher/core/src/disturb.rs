@@ -3,6 +3,7 @@
 //! has to pass and to end on the same screen; if it does not, the step is found where the disturbance does it.
 //!
 //! Two plain runs come first: what differs between them changes by itself (a clock, an advertisement) and is left out.
+//! So is what another plain run shows after the first difference: a slow change (the space left on the phone).
 use crate::ax::{self, El, Snapshot};
 use crate::ddmin;
 use crate::flow::{Phone, Report};
@@ -13,6 +14,7 @@ use anyhow::{bail, ensure, Context, Result};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
@@ -180,8 +182,8 @@ impl Seen {
             let q = |t: &Option<String>| t.as_deref().filter(|t| !t.trim().is_empty()).map(|t| format!(" {}", ax::quote(t))).unwrap_or_default();
             format!("{}{}{}{}", e.role, q(&e.label), q(&e.value), if e.selected { " [selected]" } else { "" })
         };
-        // (not the keyboard: it goes when the app is left)
-        let its = || s.elements.iter().filter(|e| e.layer == "app" && !e.of_keyboard() && !e.ocr && (e.label.is_some() || e.value.is_some()));
+        // (not the keyboard: it goes when the app is left; nor what another process draws, as iOS's widget renderer)
+        let its = || s.elements.iter().filter(|e| e.layer == "app" && s.front.first() == Some(&e.app) && !e.of_keyboard() && !e.ocr && (e.label.is_some() || e.value.is_some()));
         Seen { on: its().filter(|e| !e.offscreen).map(text).collect(), all: its().map(text).collect() }
     }
 
@@ -248,7 +250,8 @@ pub fn disturb<P: Phone + ?Sized>(kinds: &[Kind], phone: &mut P, run: &dyn Fn(Op
     let (lost, came) = plain.against(&Seen::of(&phone.look()?));
     let own: BTreeSet<String> = lost.into_iter().chain(came).collect();
     // (a clock shows yet another time in the next run)
-    let alike: BTreeSet<String> = own.iter().map(|o| digits(o)).collect();
+    let alike: RefCell<BTreeSet<String>> = RefCell::new(own.iter().map(|o| digits(o)).collect());
+    let by_itself = |l: &String| alike.borrow().contains(&digits(l));
     say(&format!("two plain runs pass ({:.1} s each){}", second.ms as f64 / 1000.0, if own.is_empty() { String::new() } else { format!("; changes by itself: {}", own.iter().cloned().collect::<Vec<_>>().join(", ")) }));
     out.changes_by_itself = own.into_iter().collect();
     // (a command that runs others has no number of its own to disturb: they have)
@@ -267,8 +270,8 @@ pub fn disturb<P: Phone + ?Sized>(kinds: &[Kind], phone: &mut P, run: &dyn Fn(Op
             let end = Instant::now() + SAME;
             loop {
                 let (mut lost, mut came) = plain.against(&Seen::of(&phone.look()?));
-                lost.retain(|l| !alike.contains(&digits(l)));
-                came.retain(|l| !alike.contains(&digits(l)));
+                lost.retain(|l| !by_itself(l));
+                came.retain(|l| !by_itself(l));
                 if lost.is_empty() && came.is_empty() {
                     return Ok(None);
                 }
@@ -278,7 +281,19 @@ pub fn disturb<P: Phone + ?Sized>(kinds: &[Kind], phone: &mut P, run: &dyn Fn(Op
                 std::thread::sleep(Duration::from_millis(250));
             }
         };
-        let mut d = match trial(None, phone)? {
+        let mut first = trial(None, phone)?;
+        if let Some(d) = first.as_mut().filter(|d| d.failure.is_none()) {
+            if run(None, phone).ok {
+                let (lost, came) = plain.against(&Seen::of(&phone.look()?));
+                for l in lost.into_iter().chain(came).filter(|l| !by_itself(l)) {
+                    alike.borrow_mut().insert(digits(&l));
+                    out.changes_by_itself.push(l);
+                }
+            }
+            d.lost.retain(|l| !by_itself(l));
+            d.came.retain(|l| !by_itself(l));
+        }
+        let mut d = match first.filter(|d| d.failure.is_some() || !d.lost.is_empty() || !d.came.is_empty()) {
             None => Disturbance { ok: true, ..Default::default() },
             Some(all) => {
                 let mut by: BTreeMap<Vec<usize>, Disturbance> = BTreeMap::new();
@@ -358,8 +373,8 @@ mod tests {
     use crate::flow::{self, Flow, Setup};
     use crate::rules::Eyes;
 
-    /// A note that is gone when the app was left, a counter each tap adds to, a clock that runs, and a version that
-    /// does not show in landscape
+    /// A note that is gone when the app was left, a counter each tap adds to, a clock that runs, a version that does not
+    /// show in landscape, and space that is less from the third run on
     #[derive(Default)]
     struct Notes {
         note: String,
@@ -367,13 +382,14 @@ mod tests {
         looks: usize,
         wide: bool,
         away: bool,
+        runs: usize,
     }
 
     impl Eyes for Notes {
         fn look(&mut self) -> Result<Snapshot> {
             self.looks += 1;
-            let el = |role: &str, label: String| El { role: role.into(), label: Some(label), layer: "app".into(), enabled: true, frame: [0.0, 0.0, 10.0, 10.0], ..Default::default() };
-            let mut elements = vec![el("text", format!("Note: {}", self.note)), el("text", format!("Count {}", self.count)), el("text", format!("Time {}", self.looks)), el("button", "Add".into())];
+            let el = |role: &str, label: String| El { role: role.into(), label: Some(label), layer: "app".into(), app: "com.x".into(), enabled: true, frame: [0.0, 0.0, 10.0, 10.0], ..Default::default() };
+            let mut elements = vec![el("text", format!("Note: {}", self.note)), el("text", format!("Count {}", self.count)), el("text", format!("Time {}", self.looks)), el("button", "Add".into()), el("text", if self.runs < 3 { "Space 777.2 GB" } else { "Space 777.1 GB" }.into())];
             elements.extend((!self.wide).then(|| el("text", "Version 1".into())));
             Ok(Snapshot { front: vec![if self.away { "home" } else { "com.x" }.into()], elements, screen: (400.0, 800.0), ..Default::default() })
         }
@@ -394,7 +410,7 @@ mod tests {
         }
         fn call(&mut self, tool: &str, a: &Value) -> Result<String> {
             match tool {
-                "app_terminate" => *self = Notes { looks: self.looks, ..Default::default() },
+                "app_terminate" => *self = Notes { looks: self.looks, runs: self.runs + 1, ..Default::default() },
                 "app_launch" => self.away = false,
                 "press" => (self.note, self.away) = (String::new(), true),
                 "type" => self.note = a["text"].as_str().unwrap_or("").into(),
@@ -442,6 +458,7 @@ mod tests {
         assert!(!leave.ok && leave.steps.len() == 1 && leave.steps[0] >= 2, "{leave:?}");
         assert_eq!((leave.lost.as_slice(), leave.came.as_slice()), (&["text \"Note: milk\"".to_string()][..], &["text \"Note: \"".to_string()][..]));
         assert!(size.ok && size.runs == 1);
+        assert!(d.changes_by_itself.iter().any(|c| c.contains("777")), "{:?}", d.changes_by_itself);
         assert!(!twice.ok && twice.came == ["text \"Count 3\""], "{twice:?}");
     }
 
@@ -458,6 +475,7 @@ mod tests {
     fn rules_hold_during_it() {
         // in landscape the version is missing; afterwards all is as before
         let steps = || vec![json!({"tap": "Add"})];
+        // (the space that is less by now is no difference either)
         assert!(of(steps(), vec![], "rotate").ok);
         let d = of(steps(), vec![json!({"name": "version", "always": {"target": "Version", "timeout": 0}})], "rotate,leave");
         assert!(d.disturbances[0].failure.as_ref().unwrap().contains("during rotate"), "{d:?}");

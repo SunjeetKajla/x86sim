@@ -331,7 +331,8 @@ FAILED: 1 of 2 disturbance(s) made a difference (102.5 s)
 
 - **`all`** is the first six. The last two change what many apps rightly show, so they run only when named; with
   `double-tap`, a [rule](#rules) such as "one charge per tap" says what must not happen.
-- **Two plain runs come first.** What differs between them (a clock, an advertisement) is left out of every comparison.
+- **Two plain runs come first.** What differs between them (a clock, an advertisement) is left out of every comparison. After
+  a difference comes one more: what changes slowly (the space left on the phone) shows by then, and is left out too.
 - **When there is a difference,** it looks for the steps the disturbance has to come after, with up to 12 more runs.
 - **Rules** are looked at also during a disturbance: in landscape, at the large text size. That is how a label that is
   missing only while the phone is turned is found.
