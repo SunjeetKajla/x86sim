@@ -12,7 +12,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <libkern/OSCacheControl.h>
 #include <mach/mach.h>
 #include <mach-o/dyld.h>
 #include <spawn.h>
@@ -22,7 +21,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -226,42 +224,12 @@ static kern_return_t shim_later_look_up2(mach_port_t bp, const char* name, mach_
 }
 
 #if SIMSHIM_RETAIL
+#include "simshim_enter.h"
+
 // In a shipped device's shared cache the libraries call each other directly (NSXPCConnection jumps into libxpc), past
 // every pointer dyld's interposing replaces. And dyld replaces them in every library of the cache that has one, loaded or
 // not, in every program: for bootstrap_look_up that was 27 pages in each, 12 MB a phone. So these functions are entered
-// through a jump to ours, in the programs that ask for a user. Returns the way around it: the four instructions the jump
-// took the place of, then the rest of the function; NULL, and nothing changed, where one of them depends on its address.
-static void* shim_enter(void* fn, void* ours, void** real)
-{
-	uint32_t* at = (uint32_t*) ((uintptr_t) fn & 0xfffffffffull);   // (without a pointer signature)
-	const size_t page = (size_t) getpagesize();
-	const uintptr_t from = (uintptr_t) at & ~(page - 1), to = ((uintptr_t) (at + 4) + page - 1) & ~(page - 1);
-	for (int i = 0; i < 4; i++)
-		if ((at[i] & 0x1f000000) == 0x10000000 || (at[i] & 0x7c000000) == 0x14000000 || (at[i] & 0xff000000) == 0x54000000 ||
-		    (at[i] & 0x7c000000) == 0x34000000 || (at[i] & 0x3b000000) == 0x18000000)   // adr(p), b / bl, b.cond, cb(n)z / tb(n)z, ldr =
-			return NULL;
-	uint32_t* around = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-	if (around == MAP_FAILED)
-		return NULL;
-	const uint32_t jump[2] = {0x58000050, 0xd61f0200};   // ldr x16, .+8; br x16; the address
-	const void* rest = at + 4;
-	memcpy(around, at, 16);
-	memcpy(around + 4, jump, 8);
-	memcpy(around + 6, &rest, 8);
-	if (mprotect(around, page, PROT_READ | PROT_EXEC) ||
-	    vm_protect(mach_task_self(), from, to - from, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY)) {
-		munmap(around, page);
-		return NULL;
-	}
-	*real = around;   // (the libraries that vm_protect and the cache flush below go through may call the function)
-	memcpy(at + 2, &ours, 8);
-	memcpy(at, jump, 8);
-	vm_protect(mach_task_self(), from, to - from, 0, VM_PROT_READ | VM_PROT_EXECUTE);
-	sys_icache_invalidate(around, 32);
-	sys_icache_invalidate(at, 16);
-	return around;
-}
-
+// through a jump to ours (shim_enter), in the programs that ask for a user.
 // The jump, with the way around it in *real before the first caller comes through
 #define LATER_ENTER(real, fn, ours) do { void* around = shim_enter((void*) &fn, (void*) &ours, (void**) &real); \
 	if (!around) fprintf(stderr, "simshim: " #fn " cannot be entered: no services on demand through it\n"); } while (0)
