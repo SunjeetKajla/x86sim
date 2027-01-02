@@ -187,7 +187,8 @@ pub fn network_extension(path: &Path) -> Result<()> {
 
 /// RAM 14: the container's own macOS daemons (Darling's launchd jobs, x86_64) that the simulator never needs at load.
 /// Mach-service daemons start on demand instead (a guest's first message still starts them); eventmonitor (launchd's
-/// WatchPaths for the container's own jobs) and settingsd (the Linux desktop's appearance for macOS apps) not at all.
+/// WatchPaths for the container's own jobs), settingsd (the Linux desktop's appearance for macOS apps) and memberd (an old
+/// membership service under a name nothing looks up: libinfo asks opendirectoryd) not at all.
 /// ~35 MB per phone. mediaremoted is Darling's bridge from macOS apps to the desktop's media controls (MPRIS) and wakes
 /// every 50 ms while it runs, even without a D-Bus connection; a simulated app's Now Playing uses the runtime's own
 /// mediaremoted (boot/jobs.rs). The copies in the prefix's upper layer are made from the installed ones at every boot.
@@ -195,8 +196,8 @@ pub fn network_extension(path: &Path) -> Result<()> {
 /// never started shellspawn: no phone booted where the user's umask is 002 (Ubuntu's default for login users).
 pub fn host_daemons(lower: &Path, prefix: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    const ONDEMAND: [&str; 7] = ["com.apple.usernoted", "com.apple.locationd", "com.apple.coreservices.launchservicesd", "com.apple.securityd", "com.apple.aslmanager", "com.apple.diskarbitrationd", "com.apple.mediaremoted"];
-    const OFF: [&str; 2] = ["org.darlinghq.eventmonitor", "com.darlinghq.settingsd"];
+    const ONDEMAND: [&str; 9] = ["com.apple.opendirectoryd", "com.apple.configd", "com.apple.usernoted", "com.apple.locationd", "com.apple.coreservices.launchservicesd", "com.apple.securityd", "com.apple.aslmanager", "com.apple.diskarbitrationd", "com.apple.mediaremoted"];
+    const OFF: [&str; 3] = ["org.darlinghq.eventmonitor", "com.darlinghq.settingsd", "memberd"];
     let (src, dst) = (lower.join("System/Library/LaunchDaemons"), prefix.join("System/Library/LaunchDaemons"));
     std::fs::create_dir_all(&dst)?;
     for d in [prefix.join("System"), prefix.join("System/Library"), dst.clone()] {
