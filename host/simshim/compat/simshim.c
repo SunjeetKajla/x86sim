@@ -879,6 +879,7 @@ static bool shim_mtllib_triple(id lib, char* out, size_t n, unsigned* target)
 	}
 	if (map)
 		dispatch_release(map);
+	((void (*)(id, SEL)) objc_msgSend)(data, sel_registerName("release"));  // (a copy of the whole library, made for us: MTLLibraryData::copyData)
 	return ok;
 }
 static id shim_mtllib_init(id self, SEL sel, void* container, id device)
