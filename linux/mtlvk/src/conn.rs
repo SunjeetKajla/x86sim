@@ -477,14 +477,68 @@ struct Mirror {
     len: usize,
     /// x86Sim: what the GPU's copy holds of the host's bytes, as `to_gpu` gave them or `to_host` brought them back
     /// (MTLVK_MIRROR_CHANGED): `to_host` keeps the words where the GPU's copy differs from it, `to_gpu` stores those
-    /// where the host's do. Empty until the first `to_gpu`.
-    sent: Arc<std::sync::Mutex<Vec<u8>>>,
+    /// where the host's do. Empty until the first `to_gpu`, and again once idle (`forget_idle_copies`).
+    sent: Arc<Mutex<Sent>>,
+}
+
+struct Sent {
+    bytes: Vec<u8>,
+    used: std::time::Instant,
+}
+
+/// Every mirror's `sent`, for `forget_idle_copies`.
+static SENT: Mutex<Vec<std::sync::Weak<Mutex<Sent>>>> = Mutex::new(Vec::new());
+
+/// Drops the `sent` of every mirror no command buffer has used for `idle` and none holds (each in flight has a clone
+/// of its mirrors): the GPU's copy has the same bytes then, and the next command buffer makes it again
+/// (`Mirror::to_gpu`, `Mirror::keep_sent`). Answers the bytes dropped.
+pub fn forget_idle_copies(idle: std::time::Duration) -> usize {
+    let mut dropped = 0;
+    SENT.lock().unwrap_or_else(|e| e.into_inner()).retain(|w| {
+        let Some(sent) = w.upgrade() else { return false };
+        // the State's and this one
+        if Arc::strong_count(&sent) == 2 {
+            if let Ok(mut s) = sent.try_lock() {
+                if s.used.elapsed() >= idle {
+                    dropped += std::mem::take(&mut s.bytes).len();
+                }
+            }
+        }
+        true
+    });
+    dropped
 }
 
 /// x86Sim: the unit `Mirror::to_host` compares (a cache line); in one that changed, the 4-byte words that did are stored.
 const MIRROR_CHUNK: usize = 64;
 
 impl Mirror {
+    fn new(buffer: Buffer, map: Arc<Mapping>, ptr: usize, len: usize) -> Mirror {
+        let sent = Arc::new(Mutex::new(Sent { bytes: Vec::new(), used: std::time::Instant::now() }));
+        SENT.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&sent));
+        Mirror { buffer, _map: map, ptr, len, sent }
+    }
+
+    fn sent(&self) -> std::sync::MutexGuard<'_, Sent> {
+        let mut s = self.sent.lock().unwrap_or_else(|e| e.into_inner());
+        s.used = std::time::Instant::now();
+        s
+    }
+
+    /// Before a command buffer that writes the mirror with no `to_gpu` ahead of it (a screen's copy back): `to_host`
+    /// must know what the GPU's copy held before. Nothing is in flight where `sent` was dropped, so it holds that now.
+    /// `self` is the command buffer's own clone: once a `forget_idle_copies` under way has ended, none drops `sent`.
+    fn keep_sent(&self) {
+        let Some(c) = self.buffer.contents().filter(|_| *MIRROR_CHANGED) else { return };
+        drop(SENT.lock());
+        // locked: a command buffer in flight is copying back, and has it
+        let Ok(mut sent) = self.sent.try_lock() else { return };
+        if sent.bytes.len() != self.len {
+            // SAFETY: the GPU buffer's `len` bytes, which no command buffer writes now.
+            sent.bytes = unsafe { std::slice::from_raw_parts(c.as_ptr() as *const u8, self.len) }.to_vec();
+        }
+    }
+
     fn to_gpu(&self) {
         let Some(c) = self.buffer.contents() else { return };
         if !*MIRROR_CHANGED {
@@ -494,7 +548,8 @@ impl Mirror {
         }
         // The host pages are shared with guest processes that may write them while this runs: they are read once,
         // into `sent`, and the GPU gets that same copy, so the two agree byte for byte.
-        let mut sent = self.sent.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.sent();
+        let sent = &mut guard.bytes;
         if sent.len() == self.len {
             // x86Sim (#733): after the first copy only the words the guest's CPU changed since the last one go to the
             // GPU. A whole copy put the host's bytes back over what an earlier command buffer, still running or not
@@ -536,8 +591,8 @@ impl Mirror {
     /// the CPU was filling (the wallpaper, an icon) lost those writes and showed black or nothing.
     fn to_host(&self) {
         let Some(c) = self.buffer.contents() else { return };
-        let sent = if *MIRROR_CHANGED { Some(self.sent.lock().unwrap_or_else(|e| e.into_inner())) } else { None };
-        let Some(mut sent) = sent.filter(|s| s.len() == self.len) else {
+        let sent = if *MIRROR_CHANGED { Some(self.sent()) } else { None };
+        let Some(mut sent) = sent.filter(|s| s.bytes.len() == self.len) else {
             // SAFETY: both ranges are `len` bytes of live mappings.
             unsafe { std::ptr::copy_nonoverlapping(c.as_ptr(), self.ptr as *mut u8, self.len) };
             return;
@@ -547,7 +602,7 @@ impl Mirror {
         // x86Sim: on this thread alone. An iPhone's screen comes through here at every frame, 12.7 MB, and the work is
         // bound by memory: it takes 1.9 ms of processor time, where four threads going word by word took 4.7 and were
         // 0.1 ms sooner done.
-        to_host_range(gpu, &mut sent, self.ptr);
+        to_host_range(gpu, &mut sent.bytes, self.ptr);
     }
 }
 
@@ -1650,7 +1705,7 @@ impl State {
             }
         }
         let b = own_buffer(&self.device, length)?;
-        let m = Mirror { buffer: b.clone(), _map: map, ptr: ptr as usize, len: length as usize, sent: Default::default() };
+        let m = Mirror::new(b.clone(), map, ptr as usize, length as usize);
         m.to_gpu();
         self.objs.insert(id, Obj::Buf(b));
         self.kinds.insert(id, (if shared { Kind::BufMirror } else { Kind::BufCopy }, length));
@@ -2465,6 +2520,9 @@ impl State {
         let up_ms = t_up.elapsed().as_secs_f64() * 1000.0;
         let down: std::collections::HashSet<u64> = touched.iter().chain(copied_back.iter()).copied().collect();
         let mirrors_down: Vec<Mirror> = if self.mirror_all() { mirrors.clone() } else { down.iter().filter_map(|id| self.mirrors.get(id).cloned()).collect() };
+        for m in &mirrors_down {
+            m.keep_sent();
+        }
         let down_mb = mirrors_down.iter().map(|m| m.len).sum::<usize>() as f64 / 1048576.0;
         if !dumps.is_empty() {
             DUMPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -3780,6 +3838,13 @@ pub fn selftest(device: &Device) -> Res<()> {
         let mut w = Wr::default();
         w.u64(0x103);
         s.handle(QUEUE_NEW, &w.0, None);
+        // idle since the mirror's first copy; the CPU then writes the pad, which the copy back must leave alone (a
+        // client that reports what it reaches: nothing is copied to the GPU before it)
+        if *MIRROR_CHANGED && s.mirrors.contains_key(&0x101) && forget_idle_copies(std::time::Duration::ZERO) < bytes {
+            return Err("stride: an idle mirror kept its second copy".into());
+        }
+        let reported = std::mem::replace(&mut s.reach_reported, true);
+        (0..H).for_each(|y| surf[(y * BPR + TIGHT) as usize..][..PAD as usize].fill(0xCE));
         // Clear the (proxied) texture to opaque red in BGRA = (0, 0, 255, 255)
         let mut pass = Wr::default();
         for i in 0..MAX_COLOR {
@@ -3795,6 +3860,7 @@ pub fn selftest(device: &Device) -> Res<()> {
         let mut w = Wr::default();
         w.u64(0x103).u64(0x11).u32(1).u32(0).bytes(&cmds.0);
         s.handle(CB_COMMIT, &w.0, None);
+        s.reach_reported = reported;
         let (op, p) = rx.recv_timeout(std::time::Duration::from_secs(30)).map_err(err("stride completion"))?;
         let mut r = Rd::new(&p);
         let (cb, status, error) = (r.u64(), r.u32(), r.u32());
@@ -3818,7 +3884,7 @@ pub fn selftest(device: &Device) -> Res<()> {
                 }
             }
             for p in 0..PAD {
-                if surf[row + TIGHT as usize + p as usize] != 0xCD {
+                if surf[row + TIGHT as usize + p as usize] != 0xCE {
                     bad_pad += 1;
                 }
             }
@@ -3951,7 +4017,8 @@ pub fn selftest(device: &Device) -> Res<()> {
         }
         println!("IOSurface sampled texture refresh ok");
     }
-    selftest_mirror_merge(device)?;
+    selftest_mirror_merge(device, false)?;
+    selftest_mirror_merge(device, true)?;
     selftest_mirror_overlap(device)?;
     selftest_shared_samplers(device, &mut s)
 }
@@ -3960,7 +4027,7 @@ pub fn selftest(device: &Device) -> Res<()> {
 /// and keeps what the guest's CPU wrote to the pages while the command buffer ran, in other cache lines, in the same
 /// cache line as a GPU write, and in a last line shorter than 64 bytes. The command buffer waits on an event the
 /// test signals after its CPU writes, so they land between the copy to the GPU and the copy back.
-fn selftest_mirror_merge(device: &Device) -> Res<()> {
+fn selftest_mirror_merge(device: &Device, idle: bool) -> Res<()> {
     const LEN: usize = 4096 + 20;
     // (start, end) of what each side writes; the GPU's fills are 4-byte aligned, as vkCmdFillBuffer needs
     const GPU: [(usize, usize); 3] = [(64, 80), (1024, 2048), (4100, LEN)];
@@ -3988,6 +4055,9 @@ fn selftest_mirror_merge(device: &Device) -> Res<()> {
     let rep = s.handle(BUF_NEW, &w.0, Some(unsafe { OwnedFd::from_raw_fd(libc::dup(memfd)) })).unwrap();
     if Rd::new(&rep).i32() != 0 || !s.mirrors.contains_key(&0x301) {
         return Err("mirror merge: BUF_NEW did not make a mirror".into());
+    }
+    if idle && *MIRROR_CHANGED && forget_idle_copies(std::time::Duration::ZERO) < LEN {
+        return Err("mirror merge: an idle mirror kept its second copy".into());
     }
     let mut w = Wr::default();
     w.u64(0x302);
