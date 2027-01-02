@@ -4,8 +4,10 @@
 // at the same addresses, and binds and initializes them to the same bytes: about 0.5 MB in each. The first process
 // writes those pages to a file in the phone's prefix (/private/var/run/x86sim-same-pages.*); the others map it over their own
 // where the bytes are equal. Mapped private, a page that is written later becomes the process's own again.
+// So are the tables of our entry points (boundary.cpp).
 // A second pass before the program's main does the same with the pages that are read-only by then: dyld_sim has fixed up the shared
-// cache's constants, which is the same work in every process again.
+// cache's constants, which is the same work in every process again. And with the cache's code that we changed (malloc.cpp, objc.cpp),
+// and its data, if no other thread of the guest's runs that could write it.
 // shared_file does it for a file every process makes: the stub dylibs (stubdylib.cpp), 138 KB in each.
 // X86SIM_A64_SAME_PAGES=0 turns it off.
 #include "a64.h"
@@ -31,18 +33,21 @@ struct Header { char magic[8]; u64 pages; };  // then the pages' addresses, asce
 constexpr char kMagic[8] = {'A', '6', '4', 'S', 'A', 'M', 'E', '1'};
 u64 data_at(u64 pages) { return (sizeof(Header) + pages * 8 + kPage - 1) & ~(kPage - 1); }
 
-bool one_thread() {
+// whether this is the only thread but for our own (native_thread)
+bool only_thread() {
+    const int ours = g_native_threads;  // (read first: one that ends meanwhile makes this false, never true)
     int n = 0;
     if (DIR *d = opendir("/proc/self/task")) {
         while (dirent *e = readdir(d)) n += e->d_name[0] != '.';
         closedir(d);
     }
-    return n == 1;
+    return n == 1 + ours;
 }
 
 // The data of the process's libraries: private file mappings without code, and the zero-filled part behind each. `key`: which
 // loader and translator, and where (every page is compared, so this need not tell more). `prefix`: the phone's, from the loader's path.
-std::vector<Mapping> library_data(u64 *key, std::string *prefix, bool constants) {
+// `constants`: what is read-only, and the shared cache's code; with `cache_data` its writable pages too.
+std::vector<Mapping> library_data(u64 *key, std::string *prefix, bool constants, bool cache_data = false) {
     std::vector<Mapping> v;
     FILE *f = fopen("/proc/self/maps", "re");
     if (!f) return v;
@@ -64,8 +69,10 @@ std::vector<Mapping> library_data(u64 *key, std::string *prefix, bool constants)
         const bool file = ino && path && name[0] == '/' && strncmp(name, "/dev/", 5) && strncmp(name, "/memfd:", 7) && !strstr(name, ".aot.");
         const bool bss = !ino && (!path || !name[0]) && behind_file && b - a < (4u << 20);
         behind_file = file;
-        if ((!file && !bss) || r[0] != 'r' || r[2] == 'x' || r[3] != 'p' || b - a > (constants ? 256u : 64u) << 20 || (constants && r[1] == 'w')) continue;
-        v.push_back({a, b, PROT_READ | (r[1] == 'w' ? PROT_WRITE : 0)});
+        const bool write = r[1] == 'w', code = r[2] == 'x', cache = file && strstr(name, "dyld_sim_shared_cache");
+        if ((!file && !bss) || r[0] != 'r' || r[3] != 'p' || (code && !(constants && cache))) continue;
+        if ((!code && b - a > (constants ? 256u : 64u) << 20) || (constants && write && !(cache && cache_data))) continue;
+        v.push_back({a, b, PROT_READ | (write ? PROT_WRITE : 0) | (code ? PROT_EXEC : 0)});
     }
     fclose(f);
     return v;
@@ -149,15 +156,21 @@ int shared_file(const std::string &name, const std::vector<uint8_t> &bytes) {
 }
 
 void share_same_pages(bool constants) {
-    // A write between the comparison and the mapping would be lost. So the first pass is for a process with one thread; in the
-    // second, a read-only page has to be made writable first, which needs the lock.
-    if (same_pages_off() || (!constants && !one_thread())) return;
+    // A write between the comparison and the mapping would be lost. So writable pages are for a process with one thread; a read-only
+    // page or code has to be made writable first, which needs a lock.
+    const bool alone = only_thread();
+    if (same_pages_off() || (!constants && !alone)) return;
     std::unique_lock l(g_cache_prot_mu, std::defer_lock);  // a guest's changes of protection hold it shared
-    if (constants) l.lock();
+    std::unique_lock text(g_text_patch_mu, std::defer_lock);
+    if (constants) std::lock(l, text);
     u64 key;
     std::string prefix;
-    const std::vector<Mapping> maps = library_data(&key, &prefix, constants);
+    std::vector<Mapping> maps = library_data(&key, &prefix, constants, alone);
     if (prefix.empty()) return;
+    if (!constants) {
+        for (const auto &[a, b] : thunk_memory()) maps.push_back({a & ~(kPage - 1), (b + kPage - 1) & ~(kPage - 1), PROT_READ | PROT_WRITE});
+        std::sort(maps.begin(), maps.end(), [](const Mapping &x, const Mapping &y) { return x.a < y.a; });
+    }
     char hex[20];
     snprintf(hex, sizeof hex, "%016lx%s", (unsigned long)key, constants ? "c" : "");
     const std::string path = run_dir(prefix) + "x86sim-same-pages." + hex;

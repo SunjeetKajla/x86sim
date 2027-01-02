@@ -108,11 +108,7 @@ static void count_start() {
     if (!cnt_on()) return;
     static std::once_flag once;
     std::call_once(once, [] {
-        sigset_t all, old;
-        sigfillset(&all);
-        pthread_sigmask(SIG_SETMASK, &all, &old);
-        std::thread([] {
-            g_non_darling_thread = true;
+        native_thread([] {
             std::unordered_map<u64, u32> mine, base;
             std::string path;
             bool loaded = false, dirty = false;
@@ -154,8 +150,7 @@ static void count_start() {
                 const bool closed = fclose(f) == 0;
                 if (!ok || !flushed || !closed || rename(tmp.c_str(), path.c_str()) != 0) unlink(tmp.c_str());
             }
-        }).detach();
-        pthread_sigmask(SIG_SETMASK, &old, nullptr);
+        });
     });
 }
 static void gsample_register(GuestThread *t) {
@@ -173,13 +168,9 @@ void gsample_start(GuestThread *t) {
     if (!want || !exe) return;
     const char *b = strrchr(exe, '/');
     if (strcmp(want, b ? b + 1 : exe) != 0) return;
-    sigset_t all, old;
-    sigfillset(&all);
-    pthread_sigmask(SIG_SETMASK, &all, &old);
     g_gs_all = getenv("X86SIM_A64_GSAMPLE_ALL") ? atoi(getenv("X86SIM_A64_GSAMPLE_ALL")) : 0;
     if (g_gs_all && !cnt_on()) gsample_register(t);
-    std::thread([t]() mutable {
-        g_non_darling_thread = true;
+    native_thread([t]() mutable {
         auto rd = [](u64 a) -> u64 {
             u64 v = 0;
             struct iovec lo{&v, 8}, re{reinterpret_cast<void *>(a), 8};
@@ -274,8 +265,7 @@ void gsample_start(GuestThread *t) {
             }
             incl.clear();
         }
-    }).detach();
-    pthread_sigmask(SIG_SETMASK, &old, nullptr);
+    });
 }
 
 // Input 3 (debug): X86SIM_A64_GBT=1: every guest thread of the process is registered, and a host thread dumps all of
@@ -427,11 +417,7 @@ static void gbt_svc_hook() {
 static void gbt_start() {
     static std::once_flag once;
     std::call_once(once, [] {
-        sigset_t all, old;
-        sigfillset(&all);
-        pthread_sigmask(SIG_SETMASK, &all, &old);
-        std::thread([] {
-            g_non_darling_thread = true;
+        native_thread([] {
             const std::string req = gbt_dir() + "/req";
             struct stat st;
             timespec last{};
@@ -444,8 +430,7 @@ static void gbt_start() {
                 a64_gbt_dump();
                 g_gbt_ports_req = 1;
             }
-        }).detach();
-        pthread_sigmask(SIG_SETMASK, &old, nullptr);
+        });
     });
 }
 
@@ -874,13 +859,9 @@ static Dynarmic::A64::Jit::SharedCode *g_shared_code;  // for memlog from host t
 // that small programs start no thread (default 64; 0: off).
 static std::weak_ptr<Dynarmic::A64::Jit::SharedCode> g_background_shared;
 static bool start_background_translation() {
-    sigset_t all, old;  // not a Darling thread: no signals (as jitcache.cpp's saver)
-    sigfillset(&all);
-    pthread_sigmask(SIG_SETMASK, &all, &old);
     bool ok = true;
     try {
-        std::thread([sc = g_background_shared.lock()] {
-            g_non_darling_thread = true;
+        native_thread([sc = g_background_shared.lock()] {
             prctl(PR_SET_NAME, "a64:translate");
             auto copy = std::make_unique<CodeCopy>();
             t_code_copy = copy.get();
@@ -888,11 +869,10 @@ static bool start_background_translation() {
             c.callbacks = reinterpret_cast<Forward *>(fixed_data().callbacks);
             Dynarmic::A64::Jit(c, sc).TranslateInBackground();
             t_code_copy = nullptr;
-        }).detach();
+        });
     } catch (const std::system_error &) {
         ok = false;
     }
-    pthread_sigmask(SIG_SETMASK, &old, nullptr);
     return ok;
 }
 void stop_background_translation() {
@@ -1754,6 +1734,7 @@ __attribute__((constructor)) static void fatal_terminate_handler() {
     });
 }
 thread_local bool g_non_darling_thread = false;
+std::atomic<int> g_native_threads{0};
 bool patch_report() {
     static const bool on = getenv("X86SIM_A64_PATCHES") && atoi(getenv("X86SIM_A64_PATCHES")) == 1;
     return on;

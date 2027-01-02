@@ -795,7 +795,6 @@ void session(int fd) {
 }
 
 void serve(int lfd) {
-    g_non_darling_thread = true;
     for (;;) {
         int fd = accept4(lfd, nullptr, nullptr, SOCK_CLOEXEC);
         if (fd < 0) { if (errno == EINTR) continue; usleep(100000); continue; }
@@ -832,11 +831,7 @@ void dbg_start(bool wait) {
     }
     chmod(path, 0600);
     if (wait) { g_dbg_on.store(1); g_stop.store(1); }
-    sigset_t all, old;  // native threads block every signal (gheap.cpp start_scavenger)
-    sigfillset(&all);
-    pthread_sigmask(SIG_SETMASK, &all, &old);
-    std::thread([lfd] { serve(lfd); }).detach();
-    pthread_sigmask(SIG_SETMASK, &old, nullptr);
+    native_thread([lfd] { serve(lfd); });
     logf("debug: listening on %s%s", path, wait ? " (waiting for the debugger)" : "");
 }
 

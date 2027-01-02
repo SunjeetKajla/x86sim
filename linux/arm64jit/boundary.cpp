@@ -31,7 +31,7 @@ static constexpr size_t kMaxThunks = 0xff00;
 // a concurrent push_back reallocate raced CallSVC's `call *fn` (SIGSEGV at GuestThread::CallSVC+0x7ae,
 // same rip offset in every PosterBoard/SpringBoard/WidgetRenderer crash under the shared cache).
 static std::mutex g_thunks_mu;
-static char *g_names, *g_names_end;  // the next name's place
+static char *g_first_name, *g_names, *g_names_end;  // g_names: the next name's place
 static constexpr size_t kNames = 4 << 20;
 static std::atomic<uint32_t> g_n_thunks{0};
 
@@ -46,6 +46,7 @@ void boundary_init() {
     if (g_stub_page == MAP_FAILED) die("cannot map the stub page");
     g_names = (char *)mmap(nullptr, kNames, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (g_names == MAP_FAILED) die("cannot map the thunks' names");
+    g_first_name = g_names;
     g_names_end = g_names + kNames;
     g_exit_stub = (u64)&g_stub_page[kMaxThunks * 2];
     emit_stub(&g_stub_page[kMaxThunks * 2], kExitSvc);
@@ -69,6 +70,9 @@ u32 add_thunk(const std::string &name, Handler fn, const void *native, int nfixe
 }
 u64 stub_code(u32 index) { return (u64)&g_stub_page[2 * index]; }
 uint32_t thunk_count() { return g_n_thunks.load(std::memory_order_acquire); }
+std::array<std::pair<u64, u64>, 3> thunk_memory() {
+    return {{{(u64)g_thunks.data(), (u64)(g_thunks.data() + g_thunks.size())}, {(u64)g_first_name, (u64)g_names}, {(u64)g_stub_page, stub_code(thunk_count())}}};
+}
 
 // ---- generic handlers ---------------------------------------------------------------------------------------------
 static void ncall(GuestThread &t, const void *fn, u64 *ints, NRet &r) {

@@ -15,6 +15,10 @@
 #include <shared_mutex>
 #include <memory>
 #include <atomic>
+#include <utility>
+#include <thread>
+#include <system_error>
+#include <csignal>
 #include <optional>
 #include <immintrin.h>
 #include <dynarmic/interface/A64/a64.h>
@@ -291,6 +295,7 @@ void svc_bench(GuestThread &t);  // X86SIM_A64_SVCBENCH=n / X86SIM_A64_GUESTLIB_
 bool is_guest_libc_export(const std::string &n);
 size_t emit_guest_libc(const std::string &n, uint32_t *o, u32 slow);  // guestlibc.cpp
 uint32_t thunk_count();                // acquire-load of published thunk count (see add_thunk)
+std::array<std::pair<u64, u64>, 3> thunk_memory();  // [start, end) of the thunks, their names and their stubs so far
 
 bool memcheck();            // X86SIM_A64_MEMCHECK=1: inline address check per guest access (RAM 3; jit.cpp)
 bool unfused_fma();         // a host without AVX + FMA: a multiply-add is a multiply and an add (jit.cpp)
@@ -435,6 +440,28 @@ extern std::mutex g_text_patch_mu;  // RAM 4: held while libarm64jit patches gue
 // a plain std::thread (the cache saver, memlog, the debug stub): logf writes the log file by its Linux path, with
 // plain Linux calls (Darling's abort on a thread it does not know)
 extern thread_local bool g_non_darling_thread;
+// Starts a thread of libarm64jit's own, which Darling does not know. It blocks every signal: one for the process that it took (a
+// WebKit helper's SIGTERM) ran Darling's handler, which aborted for want of the thread's server socket.
+extern std::atomic<int> g_native_threads;  // how many there are (samepages.cpp)
+template <class F>
+void native_thread(F f) {
+    sigset_t all, old;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &old);
+    g_native_threads++;
+    try {
+        std::thread([f = std::move(f)]() mutable {
+            g_non_darling_thread = true;
+            f();
+            g_native_threads--;
+        }).detach();
+    } catch (const std::system_error &) {
+        g_native_threads--;
+        pthread_sigmask(SIG_SETMASK, &old, nullptr);
+        throw;
+    }
+    pthread_sigmask(SIG_SETMASK, &old, nullptr);
+}
 // Speed 6: state that translated code addresses, at a fixed address (jit.cpp; shared AOT image).
 struct FixedData {
     alignas(64) unsigned char callbacks[256];  // the shared code's UserCallbacks object

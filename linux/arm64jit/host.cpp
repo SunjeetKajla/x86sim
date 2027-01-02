@@ -1371,12 +1371,8 @@ static void on_usr1(int sig, siginfo_t *si, void *uc) {
 // A SIGUSR1 queued with kToolSigValue that isn't a debug / profile request dumps one memlog line (no env needed) for
 // live attribution of host anon blobs.
 static void start_memlog() {
-    sigset_t all, old;  // RAM 14: native threads block every signal (see gheap.cpp start_scavenger)
-    sigfillset(&all);
-    pthread_sigmask(SIG_SETMASK, &all, &old);
     sem_init(&g_memlog_sem, 0, 0);
-    std::thread([] {
-        g_non_darling_thread = true;
+    native_thread([] {
         for (;;) {
             if (sem_wait(&g_memlog_sem) != 0) continue;  // EINTR
             while (sem_trywait(&g_memlog_sem) == 0) {}    // signals sent while this one waited: one dump for all
@@ -1384,7 +1380,7 @@ static void start_memlog() {
             if (prof_check_request() | dbg_check_request()) continue;
             memlog_once(true);
         }
-    }).detach();
+    });
     struct sigaction su{}, cur{};
     if (sigaction(SIGUSR1, nullptr, &cur) == 0 && (cur.sa_flags & SA_SIGINFO) && (void *)cur.sa_handler != SIG_DFL &&
         (void *)cur.sa_handler != SIG_IGN && cur.sa_sigaction != on_usr1) {
@@ -1397,15 +1393,13 @@ static void start_memlog() {
     const char *e = getenv("X86SIM_A64_MEMLOG");
     if (e && atoi(e) > 0) {
         int secs = atoi(e);
-        std::thread([secs] {
-            g_non_darling_thread = true;
+        native_thread([secs] {
             for (;;) {
                 sleep(secs);
                 memlog_once(false);
             }
-        }).detach();
+        });
     }
-    pthread_sigmask(SIG_SETMASK, &old, nullptr);
 }
 // RAM 4: every read fault on a file mapping maps the whole fault-around window (fault_around_bytes = 64 KB, or the
 // whole large folio) of what is in the page cache; MADV_RANDOM no longer turns that off. A process ends up mapping
@@ -1710,20 +1704,12 @@ static void heap_trim(double cpu_ms) {
 }
 static void start_file_trim() {
     if (const char *c = getenv("X86SIM_A64_COWDIFF"); c && atoi(c) > 0) {
-        sigset_t all, old;
-        sigfillset(&all);
-        pthread_sigmask(SIG_SETMASK, &all, &old);
-        std::thread([secs = atoi(c)] { g_non_darling_thread = true; sleep(secs); cow_diff_once(); }).detach();
-        pthread_sigmask(SIG_SETMASK, &old, nullptr);
+        native_thread([secs = atoi(c)] { sleep(secs); cow_diff_once(); });
     }
     const char *e = getenv("X86SIM_A64_FILETRIM");
     const int secs = e && *e ? atoi(e) : 15;
     if (secs <= 0) return;
-    sigset_t all, old;
-    sigfillset(&all);
-    pthread_sigmask(SIG_SETMASK, &all, &old);
-    std::thread([secs] {
-        g_non_darling_thread = true;
+    native_thread([secs] {
         setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 19);
         auto cpu = [] { timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; };
         // RAM 9: file pages come back in bursts: a launched daemon maps ~100+ MB of fault-around in its first seconds,
@@ -1789,8 +1775,7 @@ static void start_file_trim() {
                 logf("filetrim: RssFile %ld -> %ld MB in %.1f ms (cpu %.1f%%%s)", r >> 10, base >> 10,
                      (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6, busy, busy >= 3.0 ? ", settled" : "");
         }
-    }).detach();
-    pthread_sigmask(SIG_SETMASK, &old, nullptr);
+    });
 }
 static void install_fault_report() {
     start_memlog();

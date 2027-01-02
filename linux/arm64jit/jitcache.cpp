@@ -618,13 +618,7 @@ void jitcache_set_shared(const std::shared_ptr<Dynarmic::A64::Jit::SharedCode> &
     g_shared = sp;
     g_saved_blocks = Dynarmic::A64::Jit::GetSharedStats(*sp).blocks;  // what the load brought in
     if (!g_uuid_ok || (!autosave_on() && !live_env())) return;
-    // The thread is not a Darling thread: with signals unblocked, a process-directed signal delivered to it made
-    // mldr abort (metalhostd SIGABRT on the saver's tid). Block everything here; the guest's threads take them.
-    sigset_t all, old;
-    sigfillset(&all);
-    pthread_sigmask(SIG_SETMASK, &all, &old);
-    std::thread([] {
-        g_non_darling_thread = true;
+    native_thread([] {
         setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 19);
         // Busy processes (SpringBoard, backboardd, Preferences) never stop translating entirely: "quiet" is under
         // 500 new blocks per 10 s, and a save is forced every 120 s while the hot set keeps growing.
@@ -650,8 +644,7 @@ void jitcache_set_shared(const std::shared_ptr<Dynarmic::A64::Jit::SharedCode> &
                 }
             }
         }
-    }).detach();
-    pthread_sigmask(SIG_SETMASK, &old, nullptr);
+    });
 }
 
 void jitcache_save_on_exit() {
