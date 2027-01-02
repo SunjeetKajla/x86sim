@@ -1861,6 +1861,26 @@ void print_stats() {
 
 using namespace a64;
 
+// On the main thread before the program's main: dyld_sim loaded 700 libraries and went deep on the guest's stack and on ours, and
+// what that used would stay (0.15 MB in a daemon). The guest's is empty now; of ours, what is below this frame goes. Ours is the
+// mapping that holds it: mldr makes it MAP_GROWSDOWN, which the kernel never merges with its neighbours.
+static void drop_used_stacks(const GuestThread &t) {
+    madvise((void *)t.stack_base, t.stack_size, MADV_DONTNEED);
+    const u64 here = (u64)__builtin_frame_address(0);
+    FILE *f = fopen("/proc/self/maps", "re");
+    if (!f) return;
+    char l[4600];
+    while (fgets(l, sizeof l, f)) {
+        unsigned long a, b;
+        if (sscanf(l, "%lx-%lx", &a, &b) != 2 || here < a || here >= b) continue;
+        fclose(f);
+        const u64 end = (here - 0x2000) & ~0xfffull;  // (the call below needs a little)
+        if (end > a) madvise((void *)a, end - a, MADV_DONTNEED);
+        return;
+    }
+    fclose(f);
+}
+
 // GitHub issue #297: an app holds no file-permission override. In the userns mode (docs/RELEASE.md) the container runs
 // as uid 0 of the holder's user namespace with every capability in it, so an app's chmod 000 file or 555 directory
 // never denied it anything (CAP_DAC_OVERRIDE, CAP_DAC_READ_SEARCH, CAP_FOWNER), where Apple's simulator runs the app
@@ -2093,7 +2113,10 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
     logf("stubs %.1f ms, setup %.1f ms, dyld_sim prepare done at %.1f ms; thunk calls %lu", t_stubs, t_setup, ms_since(g_t0),
              (unsigned long)t.svc_count);
     if (!main_fn) die("_dyld_sim_prepare returned no main");
-    if (!exe.ends_with("/xpcproxy_sim")) share_same_pages(true);  // (that one has few libraries, and soon becomes another program)
+    if (!exe.ends_with("/xpcproxy_sim")) {  // (that one has few libraries, and soon becomes another program)
+        share_same_pages(true);
+        drop_used_stacks(t);
+    }
     return (int)t.call(main_fn, {(u64)argc, gargv, genvp, gapple});
 }
 
